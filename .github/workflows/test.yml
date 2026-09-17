@@ -23,6 +23,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: node --input-type=module --check < web/app.js
-      - run: node --test tests/web.test.mjs
+      - run: node --test tests/*.test.mjs
       - run: python -B -m unittest discover -s tests -p "test_*.py"
       - run: python -B -c "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8-sig'),filename=str(p)) for p in pathlib.Path('sync').glob('*.py')]"

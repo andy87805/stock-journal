@@ -8,7 +8,9 @@ export function validateCashflow(input, today) {
   if (!/^\d+(\.\d{1,2})?$/.test(text)) throw new Error("金額請輸入正數，最多兩位小數，不含千分位符號。");
   const amount = Number(text);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) throw new Error("金額超出可記錄範圍。");
-  return { date, currency, direction, amount, note: String(input.note || "").trim().slice(0, 300), source: "manual", status: "active" };
+  const fxRate = currency === "USD" ? Number(input.fxRate) : 1;
+  if (currency === "USD" && (!/^\d+(\.\d{1,6})?$/.test(String(input.fxRate || "").trim()) || !Number.isFinite(fxRate) || fxRate <= 0 || fxRate > 1000)) throw new Error("美元入出金請填當日 USD/TWD 匯率（1 美元兌多少台幣），不可用今日匯率代替。");
+  return { date, currency, direction, amount, fxRate, note: String(input.note || "").trim().slice(0, 300), source: "manual", status: "active" };
 }
 export function cashflowTotals(rows) {
   const totals = { TWD: 0, USD: 0 };

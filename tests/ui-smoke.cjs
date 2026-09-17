@@ -1,0 +1,89 @@
+// Synthetic offline browser smoke test. No Firebase, account login, or network.
+// PLAYWRIGHT_MODULE may point to an existing external Playwright installation.
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+(async () => {
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.route("**/*", r => r.abort());
+    await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
+    await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation"]) {
+      const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
+      const names = [...source.matchAll(/export function (\w+)/g)].map(m => m[1]);
+      await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
+    }
+    const source = fs.readFileSync("web/app.js", "utf8");
+    await page.addScriptTag({ content: 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
+      source.slice(source.indexOf("const state ="), source.indexOf('window.addEventListener("hashchange"')) + `
+      state.ready=true;state.cashflowsLoaded=true;state.snapshotsLoaded=true;
+      document.getElementById('authGate').classList.add('hidden');
+      document.getElementById('topbar').classList.remove('hidden');
+      document.getElementById('view').classList.remove('hidden');
+      state.snapshots=[{date:'2026-09-01',complete:true,totalAssetsTwd:1000,holdingsComplete:true,knownHoldingsValueTwd:1000,benchmarks:{SPY:{valueTwd:100}}},{date:'2026-09-11',complete:true,totalAssetsTwd:1100,holdingsComplete:true,knownHoldingsValueTwd:1100,benchmarks:{SPY:{valueTwd:105}}}];
+      state.options=[{id:'test',underlying:'TEST',market:'US',currency:'USD',expiry:'2099-10-16',kind:'C',strike:100,side:'short',remainingContracts:2,contracts:2,status:'open',staleOpen:false,events:[],realizedPnl:null}];
+    ` });
+    const results = [];
+    for (const theme of ["dark", "light"]) for (const width of [375, 430, 1440]) {
+      await page.setViewportSize({ width, height: 950 });
+      await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+      for (const route of ["/performance", "/options", "/reconciliation", "/snapshots", "/cashflows"]) {
+        await page.evaluate(route => { location.hash = "#" + route; render(); }, route);
+        if (route === "/performance") {
+          await page.locator("#view input[type=checkbox]").check();
+          await page.getByRole("button", { name: "計算績效" }).click();
+          assert.match(await page.locator("#view").innerText(), /10\.00%/);
+          assert.equal(await page.locator("#view svg.chart").count(), 2);
+        }
+        const result = await page.evaluate(() => ({ width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,
+          error: document.querySelector("#view").innerText.includes("資料需要核對") }));
+        results.push({ theme, route, ...result });
+        assert.equal(result.overflow, 0, JSON.stringify(results));
+        assert.equal(result.error, false);
+        if (process.env.UI_SCREENSHOT && width === 375 && theme === "dark" && route === "/performance") await page.screenshot({ path: process.env.UI_SCREENSHOT, fullPage: true });
+      }
+    }
+    // Exercise actual form callbacks against an in-memory transaction adapter.
+    await page.evaluate(() => {
+      window.db = {};
+      window.fakeDocs = new Map(); window.fakeWrites = [];
+      window.doc = (...parts) => ({ path: parts.slice(1).join("/") });
+      window.collection = (...parts) => ({ path: parts.slice(1).join("/") });
+      window.doc = (...parts) => ({ path: parts.length === 1 ? parts[0].path + "/synthetic-id" : parts.slice(1).join("/") });
+      window.runTransaction = async (db, fn) => fn({
+        get: async ref => ({ exists: () => ref.path.includes("/options/") || fakeDocs.has(ref.path),
+          data: () => ref.path.includes("/options/") ? state.options[0] : fakeDocs.get(ref.path) }),
+        set: (ref, value) => { fakeDocs.set(ref.path, value); fakeWrites.push({ path: ref.path, value }); },
+      });
+      location.hash = "#/options"; render();
+    });
+    await page.getByLabel("整筆市值 USD", { exact: true }).fill("-100");
+    await page.getByLabel("我已核對所有剩餘口數的券商總市值").check();
+    await page.getByRole("button", { name: "確認當日選擇權估值" }).click();
+    assert.match(await page.locator("#view").innerText(), /已儲存/);
+    assert.equal(await page.evaluate(() => fakeWrites.at(-1).path), "users/synthetic/optionMarks/test");
+    await page.evaluate(() => { location.hash = "#/reconciliation"; render(); });
+    await page.getByLabel("股票代號", { exact: true }).fill("TEST");
+    await page.getByLabel("券商資料時間（本機時區）").fill("2026-09-01T12:00");
+    await page.getByLabel("股數", { exact: true }).fill("2");
+    await page.getByLabel("總成本（原幣）").fill("100");
+    await page.getByLabel("未實現損益（原幣）").fill("-5");
+    await page.getByLabel("確認來源為券商，且已核對含息／費用定義").check();
+    await page.getByRole("button", { name: "保存對帳比較" }).click();
+    assert.match(await page.locator("#view").innerText(), /已保存/);
+    assert.equal(await page.evaluate(() => fakeWrites.at(-1).value.comparison.metrics.shares.app), null);
+    await page.evaluate(() => { location.hash = "#/options"; render(); session.uid = "changed"; });
+    await page.getByLabel("整筆市值 USD", { exact: true }).fill("-200");
+    await page.getByLabel("我已核對所有剩餘口數的券商總市值").check();
+    await page.getByRole("button", { name: "確認當日選擇權估值" }).click();
+    assert.match(await page.locator("#view").innerText(), /帳號已變更/);
+    assert.equal(await page.evaluate(() => fakeWrites.length), 2);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ cases: results.length, errors, results }));
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; });

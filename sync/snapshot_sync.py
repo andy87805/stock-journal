@@ -3,6 +3,26 @@ import json
 import subprocess
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from urllib.request import Request, urlopen
+
+
+def fetch_benchmarks():
+    """Optional price-only reference; missing quotes never become fake zero returns."""
+    result = {}
+    for key, symbol, currency in [("SPY", "SPY", "USD"), ("0050", "0050.TW", "TWD")]:
+        try:
+            request = Request(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1d",
+                              headers={"User-Agent": "Mozilla/5.0"})
+            with urlopen(request, timeout=20) as response:
+                meta = json.load(response)["chart"]["result"][0]["meta"]
+            if meta.get("symbol") != symbol or meta.get("currency") != currency:
+                continue
+            result[key] = {"price": meta["regularMarketPrice"], "currency": currency,
+                           "priceAt": datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc).isoformat(),
+                           "source": "yahoo", "returnType": "price-only"}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+            print(f"Benchmark {key} unavailable; comparison omitted")
+    return result
 
 
 def main():
@@ -10,6 +30,7 @@ def main():
     db = init_firestore()
     quotes = {d.id: d.to_dict() for d in db.collection("quotes").stream()}
     fx = db.collection("fx").document("USDTWD").get().to_dict()
+    benchmarks = fetch_benchmarks()
     count = 0
     for root in all_user_roots(db):
         # Do not save a known partially-imported or partially-undone portfolio.
@@ -17,13 +38,14 @@ def main():
                for d in root.collection("importRuns").stream()):
             print("Snapshot skipped: unresolved import state (user details omitted)")
             continue
-        payload = {name: [d.to_dict() for d in root.collection(name).stream()]
+        payload = {name: [{**d.to_dict(), "id": d.id} for d in root.collection(name).stream()]
                    for name in ("positions", "trades", "options")}
         payload["cashBalance"] = root.collection("settings").document("cashBalance").get().to_dict()
         if not any(payload.values()):
             continue
         payload["personalQuotes"] = {d.id: d.to_dict() for d in root.collection("quotes").stream()}
-        payload.update(quotes=quotes, fx=fx)
+        payload["optionMarks"] = {d.id: d.to_dict() for d in root.collection("optionMarks").stream()}
+        payload.update(quotes=quotes, fx=fx, benchmarks=benchmarks)
         result = subprocess.run(["node", str(Path(__file__).with_name("value_snapshot.mjs"))],
                                 input=json.dumps(payload, default=lambda v: v.isoformat()),
                                 capture_output=True, text=True, encoding="utf-8", timeout=60)

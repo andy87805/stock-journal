@@ -30,6 +30,9 @@ import { journalBatch, undoJournalBatch } from "./import-undo.mjs";
 import { buildPersonalBackup } from "./account-backup.mjs";
 import { validateCashflow, cashflowTotals } from "./cashflows.mjs";
 import { validateCashBalance } from "./cash-balance.mjs";
+import { validateOptionMark, optionValue } from "./option-marks.mjs";
+import { performanceReport } from "./performance.mjs";
+import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -58,6 +61,8 @@ const sharedCol = (name) => collection(db, name);
 const sharedDoc = (name, id) => doc(db, name, id);
 
 const state = {
+  cashflowsLoaded: false, snapshotsLoaded: false,
+  optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
   cashflows: [],
   cashflowsError: "",
   snapshots: [],
@@ -735,6 +740,8 @@ function unsubscribeAll() {
   }
   unsubs = [];
   Object.assign(state, {
+    cashflowsLoaded: false, snapshotsLoaded: false,
+    optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
     positions: [], realized: [], lots: [], trades: [], dividends: [], options: [],
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
@@ -742,11 +749,21 @@ function unsubscribeAll() {
 }
 
 function subscribe() {
+  unsubs.push(onSnapshot(myCol("optionMarks"), snap => {
+    state.optionMarks = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
+    state.optionMarksError = ""; render();
+  }, () => { state.optionMarks = {}; state.optionMarksError = "選擇權估值讀取失敗。"; render(); }));
+  unsubs.push(onSnapshot(myCol("reconciliationBaselines"), snap => {
+    state.baselines = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.recordedAt).localeCompare(String(a.recordedAt)));
+    state.baselinesError = ""; render();
+  }, () => { state.baselinesError = "對帳基準讀取失敗。"; render(); }));
   unsubs.push(onSnapshot(myCol("cashflows"), snap => {
+    state.cashflowsLoaded = true;
     state.cashflows = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.date).localeCompare(String(a.date)));
     state.cashflowsError = ""; render();
   }, () => { state.cashflowsError = "入出金讀取失敗，請確認連線與權限。"; render(); }));
   unsubs.push(onSnapshot(myCol("assetSnapshots"), snap => {
+    state.snapshotsLoaded = true;
     state.snapshots = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(a.date).localeCompare(String(b.date)));
     state.snapshotsError = ""; render();
   }, () => { state.snapshotsError = "快照讀取失敗，請確認連線與權限。"; render(); }));
@@ -1575,7 +1592,7 @@ function lineChart(points, currency) {
     const yy = y(v);
     svg.appendChild(ns("line", { x1: padL, y1: yy, x2: W - padR, y2: yy, class: "grid-line" }));
     const label = ns("text", { x: padL - 6, y: yy + 3, "text-anchor": "end", class: "axis-text" });
-    label.textContent = fmtAxis(v, currency);
+    label.textContent = currency === "INDEX" ? fmtNum(v, 1) : fmtAxis(v, currency);
     svg.appendChild(label);
   }
 
@@ -3293,6 +3310,8 @@ function viewOptionsScreen() {
   );
 
   if (open.length) frag.appendChild(box("未平倉合約", open.map(optionRow)));
+  if (state.optionMarksError) frag.appendChild(el("p", { class: "flash", text: state.optionMarksError }));
+  for (const o of open) frag.appendChild(optionMarkForm(o));
   if (closed.length) frag.appendChild(box("已結算", closed.map(optionRow)));
   if (stale.length) {
     frag.appendChild(
@@ -3313,8 +3332,9 @@ function viewOptionsScreen() {
 function viewReconciliation() {
   const frag = document.createDocumentFragment();
   frag.appendChild(el("h1", { class: "reconcile-title", text: "對帳中心" }));
+  frag.appendChild(baselinePanel());
   frag.appendChild(marketBar());
-  frag.appendChild(el("p", { class: "muted", text: "差額＝App 減券商。同來源相符不等於獨立對帳完成；— 代表缺少資料，不是零。此頁只讀，不會修改交易。" }));
+  frag.appendChild(el("p", { class: "muted", text: "差額＝App 減券商。同來源相符不等於獨立對帳完成；— 代表缺少資料，不是零。新增基準只保留對照，不會修改交易。" }));
   const rows = reconcile({ positions: state.positions, lots: state.lots, book: computeBook(state.trades) }).filter(inMarket);
   if (!rows.length) frag.appendChild(blankslate("尚無可對帳資料", "請先同步券商資料或匯入交易紀錄。"));
   for (const row of rows) {
@@ -3384,10 +3404,12 @@ function viewTrash() {
 }
 
 let snapshotBucket = "day";
+let snapshotMetric = "total";
 function viewSnapshots() {
   const frag = document.createDocumentFragment();
   frag.appendChild(el("h1", { class: "reconcile-title", text: "每日資產快照" }));
-  frag.appendChild(el("p", { class: "muted", text: "趨勢線仍顯示持股市值；各期卡片另列當日已確認現金。只有所有估值完整才顯示含現金總資產，這不是報酬率。同日保留最後同步，週／月／年取期末最後快照，不補造缺少日期。" }));
+  frag.appendChild(el("p", { class: "muted", text: "總資產包含股票、選擇權淨市值及當日確認現金；估值完整才顯示，這不是報酬率。同日保留最後同步，週／月／年取期末最後快照，不補造缺少日期。" }));
+  frag.appendChild(segmented([["total", "含現金總資產"], ["holdings", "僅股票市值"]], snapshotMetric, v => { snapshotMetric = v; render(); }));
   frag.appendChild(segmented([["day", "日"], ["week", "週"], ["month", "月"], ["year", "年"]], snapshotBucket, v => { snapshotBucket = v; render(); }));
   if (state.snapshotsError) frag.appendChild(el("div", { class: "flash", text: state.snapshotsError }));
   const periods = new Map();
@@ -3399,15 +3421,16 @@ function viewSnapshots() {
   }
   const records = [...periods.values()];
   if (!records.length) frag.appendChild(blankslate("尚未累積快照", "部署後的下一次排程會開始記錄，無法還原過去沒有保存的資產狀態。"));
-  else if (records.every(s => s.holdingsComplete && Number.isFinite(s.knownHoldingsValueTwd))) {
-    frag.appendChild(el("div", { class: "box" }, [el("div", { class: "box-header", text: "持股市值 · TWD（非完整總資產）" }),
-      el("div", { class: "chart-wrap" }, [lineChart(records.map(s => ({ label: s.label, value: s.knownHoldingsValueTwd })), "TWD")])]));
+  else if (records.every(s => snapshotMetric === "total" ? s.complete && Number.isFinite(s.totalAssetsTwd) : s.holdingsComplete && Number.isFinite(s.knownHoldingsValueTwd))) {
+    frag.appendChild(el("div", { class: "box" }, [el("div", { class: "box-header", text: snapshotMetric === "total" ? "含現金總資產 · TWD" : "股票市值 · TWD（非完整總資產）" }),
+      el("div", { class: "chart-wrap" }, [lineChart(records.map(s => ({ label: s.label, value: snapshotMetric === "total" ? s.totalAssetsTwd : s.knownHoldingsValueTwd })), "TWD")])]));
   } else frag.appendChild(el("div", { class: "flash", text: "部分期間估值不完整，暫不連成趨勢線；以下保留已知市值及缺漏原因。" }));
   for (const s of records.slice().reverse()) frag.appendChild(el("section", { class: "box" }, [
     el("div", { class: "box-header", text: s.label + " · " + s.date }),
     el("div", { class: "box-body" }, [el("div", { class: "mono", text: "已知持股市值 " + fmtMoney(s.knownHoldingsValueTwd, "TWD") }),
       el("p", { class: "row-sub", text: "擷取時間 " + s.capturedAt }),
       el("p", { class: "mono", text: "已確認現金 " + (s.cashValueTwd == null ? "—" : fmtMoney(s.cashValueTwd, "TWD")) }),
+      el("p", { class: "mono", text: "選擇權淨市值 " + (s.optionValueTwd == null ? "—" : fmtMoney(s.optionValueTwd, "TWD")) }),
       el("p", { class: "mono", text: "含現金總資產 " + (s.complete && Number.isFinite(s.totalAssetsTwd) ? fmtMoney(s.totalAssetsTwd, "TWD") : "—（資料未完整）") }),
       el("p", { class: "row-sub", text: (s.issues || []).join("；") }),
     ]),
@@ -3465,9 +3488,9 @@ function viewCashflows() {
   frag.appendChild(el("p", { class: "mono", text: "已記錄淨投入：" + fmtMoney(totals.TWD, "TWD") + " · " + fmtMoney(totals.USD, "USD") }));
   const form = el("form", { class: "box-body" });
   const fields = {};
-  for (const [key, label, type] of [["date", "日期", "date"], ["amount", "金額（正數）", "text"], ["note", "備註（選填）", "text"]]) {
+  for (const [key, label, type] of [["date", "日期", "date"], ["amount", "金額（正數）", "text"], ["fxRate", "當日 USD/TWD 匯率（美元必填；台幣免填）", "text"], ["note", "備註（選填）", "text"]]) {
     const id = "cashflow-" + key;
-    fields[key] = el("input", { id, type, ...(key === "note" ? { maxlength: "300" } : { required: "" }), ...(key === "amount" ? { inputmode: "decimal" } : {}) });
+    fields[key] = el("input", { id, type, ...(key === "note" ? { maxlength: "300" } : key === "fxRate" ? { inputmode: "decimal" } : { required: "" }), ...(key === "amount" ? { inputmode: "decimal" } : {}) });
     form.appendChild(el("div", { class: "field" }, [el("label", { for: id, text: label }), fields[key]]));
   }
   for (const [key, label, options] of [["currency", "幣別", [["TWD", "台幣"], ["USD", "美元"]]], ["direction", "類型", [["deposit", "入金"], ["withdrawal", "出金"]]]]) {
@@ -3500,7 +3523,7 @@ function viewCashflows() {
     const feedback = el("p", { class: "row-sub", role: "status" });
     frag.appendChild(el("section", { class: "box" }, [el("div", { class: "box-body" }, [
       el("div", { class: "row-title", text: row.date + " · " + (row.direction === "deposit" ? "入金" : "出金") + " " + fmtMoney(row.amount, row.currency) + (row.status === "void" ? "（已作廢）" : "") }),
-      el("p", { class: "row-sub", text: row.note || "" }),
+      el("p", { class: "row-sub", text: (row.note || "") + (row.currency === "USD" ? " · 當日匯率 " + (row.fxRate || "未填，績效暫不可用") : "") }),
       row.status === "active" ? el("button", { class: "btn btn-sm", text: "作廢", onclick: async event => {
         if (!confirm("作廢此筆入出金？原紀錄會保留，不再計入淨投入。")) return;
         event.currentTarget.disabled = true;
@@ -3542,7 +3565,118 @@ function cashBalanceForm() {
   return el("section", { class: "box" }, [form]);
 }
 
+function formField(form, label, attrs = {}) {
+  const input = el("input", attrs);
+  form.appendChild(el("label", { class: attrs.type === "checkbox" ? "data-field check-field" : "data-field" }, [el("span", { text: label }), input]));
+  return input;
+}
+
+function optionMarkForm(o) {
+  const form = el("form", { class: "box-body" });
+  const current = optionValue(o, state.optionMarks[o.id]);
+  form.appendChild(el("h2", { class: "row-title", text: o.underlying + " · " + o.expiry + " · " + o.strike + o.kind + " · 剩餘 " + o.remainingContracts + " 口" }));
+  form.appendChild(el("p", { class: "row-sub", text: "券商整筆淨市值（USD），賣方負債填負數。不填權利金，不乘 100；調整合約也使用券商整筆市值。只供台灣日期當日後續快照使用，合約或交易變動即失效。" }));
+  form.appendChild(el("p", { text: "當日確認：" + (current === null ? "尚未提供" : fmtMoney(current, "USD", 2)) }));
+  const amount = formField(form, "整筆市值 USD", { inputmode: "decimal", required: "" });
+  const confirmed = formField(form, "我已核對所有剩餘口數的券商總市值", { type: "checkbox", required: "" });
+  const feedback = el("p", { role: "status", class: "row-sub" });
+  const button = el("button", { class: "btn", type: "submit", text: "確認當日選擇權估值" });
+  const uid = session.uid;
+  form.onsubmit = async event => {
+    event.preventDefault(); button.disabled = true;
+    try {
+      const mark = validateOptionMark(o, amount.value, confirmed.checked);
+      if (!uid || uid !== session.uid) throw Error("帳號已變更。");
+      await runTransaction(db, async tx => {
+        const latest = await tx.get(doc(db, "users", uid, "options", o.id));
+        if (uid !== session.uid || !latest.exists() || optionValue(latest.data(), mark) === null) throw Error("合約或帳號已變更，請重新核對。");
+        tx.set(doc(db, "users", uid, "optionMarks", o.id), mark);
+      });
+      feedback.textContent = "已儲存，當日後續快照會採用。";
+    } catch (err) { feedback.textContent = err.message; }
+    finally { button.disabled = false; }
+  };
+  form.append(button, feedback);
+  return el("section", { class: "box" }, [form]);
+}
+
+function baselinePanel() {
+  const panel = el("section", { class: "box" });
+  const form = el("form", { class: "box-body" });
+  form.appendChild(el("h2", { class: "row-title", text: "新增券商對帳基準" }));
+  form.appendChild(el("p", { class: "row-sub", text: "依券商明細逐檔填入，保存基準與此刻 App 比較結果。台美帳戶或多種持倉條件不可混填；不同時間的損益可能因行情變化而不同。" }));
+  const fields = {};
+  for (const [key, title, type] of [["symbol", "股票代號", "text"], ["asOf", "券商資料時間（本機時區）", "datetime-local"], ["shares", "股數", "text"], ["cost", "總成本（原幣）", "text"], ["pnl", "未實現損益（原幣）", "text"]]) fields[key] = formField(form, title, { type, required: "" });
+  fields.market = el("select", { "aria-label": "市場" }, [["TW", "台股 TWD"], ["US", "美股 USD"]].map(([value, text]) => el("option", { value, text })));
+  form.appendChild(fields.market);
+  const confirmed = formField(form, "確認來源為券商，且已核對含息／費用定義", { type: "checkbox", required: "" });
+  const status = el("p", { role: "status", class: "row-sub" });
+  const button = el("button", { class: "btn", type: "submit", text: "保存對帳比較" });
+  const uid = session.uid;
+  form.onsubmit = async event => {
+    event.preventDefault(); button.disabled = true;
+    try {
+      const now = new Date();
+      const baseline = validateBaseline({ ...Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.value])), confirmed: confirmed.checked }, now);
+      if (!uid || uid !== session.uid) throw Error("帳號已變更。");
+      if (!form.baselineRef) form.baselineRef = doc(collection(db, "users", uid, "reconciliationBaselines"));
+      const comparison = compareBaseline(baseline, allPositions(), now.toISOString());
+      await runTransaction(db, async tx => {
+        const existing = await tx.get(form.baselineRef);
+        if (uid !== session.uid || existing.exists()) throw Error("帳號已變更或這次提交已有紀錄，請重新整理核對。");
+        tx.set(form.baselineRef, { ...baseline, comparison });
+      });
+      status.textContent = "已保存，不會更改原始交易。";
+    } catch (err) { status.textContent = err.message; button.disabled = false; }
+  };
+  form.append(button, status); panel.appendChild(form);
+  if (state.baselinesError) panel.appendChild(el("p", { class: "flash", text: state.baselinesError }));
+  for (const b of state.baselines.slice(0, 50)) {
+    const body = el("div", { class: "box-body" }, [el("h3", { class: "row-title", text: b.symbol + " · " + b.currency }),
+      el("p", { class: "row-sub", text: "券商 " + b.asOf + " · App 擷取 " + b.comparison?.appAt })]);
+    body.appendChild(el("div", { class: "reconcile-metric reconcile-heading" }, ["項目", "券商", "App", "差額"].map(text => el("span", { text }))));
+    for (const [key, label] of [["shares", "股數"], ["cost", "成本"], ["pnl", "未實現"]]) {
+      const m = b.comparison?.metrics?.[key] || {};
+      body.appendChild(el("div", { class: "reconcile-metric" }, [label, ...[m.broker, m.app, m.delta].map(v => Number.isFinite(v) ? fmtNum(v, 2) : "—")].map(text => el("span", { text }))));
+    }
+    body.appendChild(el("p", { class: "row-sub", text: b.comparison?.warning || "待核對" }));
+    panel.appendChild(body);
+  }
+  if (state.baselines.length > 50) panel.appendChild(el("p", { class: "row-sub", text: "顯示最近 50 筆；完整歷史包含在個人備份。" }));
+  return panel;
+}
+
+function viewPerformance() {
+  const frag = document.createDocumentFragment();
+  frag.appendChild(el("h1", { class: "reconcile-title", text: "現金流調整後績效" }));
+  frag.appendChild(el("p", { class: "muted", text: "以完整總資產快照及外部入出金，計算連結 Modified Dietz 近似報酬；日期型入出金採日末權重，非精確 TWR。快照並非統一收盤，區間越長或大額入出金越多，誤差可能越大。最大回撤只代表已保存觀測點，不含盤中低點。" }));
+  const form = el("form", { class: "box box-body" });
+  const start = formField(form, "起日（需有完整快照）", { type: "date", required: "", value: state.snapshots[0]?.date || "" });
+  const end = formField(form, "迄日（需有完整快照）", { type: "date", required: "", value: state.snapshots.at(-1)?.date || "" });
+  const benchmark = el("select", { "aria-label": "比較基準" }, [["SPY", "SPY · 美股"], ["0050", "0050 · 台股"]].map(([value, text]) => el("option", { value, text })));
+  form.appendChild(benchmark);
+  const confirmed = formField(form, "我確認入出金已完整登錄，起迄日快照均已包含當日入出金（無入出金也需確認）", { type: "checkbox", required: "" });
+  form.appendChild(el("button", { class: "btn btn-primary", type: "submit", text: "計算績效" }));
+  const output = el("div", { "aria-live": "polite" });
+  form.onsubmit = event => {
+    event.preventDefault(); output.replaceChildren();
+    try {
+      if (!state.snapshotsLoaded || !state.cashflowsLoaded || state.snapshotsError || state.cashflowsError) throw Error("快照或入出金尚未成功讀取。");
+      const r = performanceReport(state.snapshots, state.cashflows, { start: start.value, end: end.value, benchmark: benchmark.value, confirmed: confirmed.checked });
+      const pct = n => fmtNum(n * 100, 2) + "%";
+      output.appendChild(el("div", { class: "stat-grid" }, [statTile("調整後近似報酬", pct(r.totalReturn), "連結 Modified Dietz"), statTile("觀測點最大回撤", pct(r.maxDrawdown), r.intervals + " 個區間"), statTile("資產增減扣除淨投入", fmtMoney(r.profit, "TWD"), "包含匯率影響；非報稅所得"), statTile("同期基準價格報酬", r.benchmarkReturn === null ? "—" : pct(r.benchmarkReturn), benchmark.value + " · 換算台幣、不含配息")]));
+      output.appendChild(box("調整後指數 · 起點 100（相鄰觀測點等距，非每日等距）", [el("div", { class: "chart-wrap" }, [lineChart(r.points.map(p => ({ label: p.date, value: p.index })), "INDEX")])]));
+      if (r.benchmarkPoints.length) output.appendChild(box("基準價格指數 · 起點 100（與投資組合使用同組快照日期）", [el("div", { class: "chart-wrap" }, [lineChart(r.benchmarkPoints.map(p => ({ label: p.date, value: p.index })), "INDEX")])]));
+      else output.appendChild(el("p", { class: "flash", text: "所選期間缺少完整基準行情，暫不比較，不補造歷史行情。基準從部署後快照開始累積。" }));
+      output.appendChild(el("p", { class: "row-sub", text: "基準是 Yahoo 行情來源的價格報酬，不含股息再投資、手續費及稅，不能當作總報酬基準。長假可能使用最近四日內行情；請以原始時間戳核對。" }));
+    } catch (err) { output.appendChild(el("p", { class: "flash", text: err.message })); }
+  };
+  frag.append(form, output);
+  return frag;
+}
+
 const ROUTES = {
+  "/performance": viewPerformance,
   "/cashflows": viewCashflows,
   "/account": viewAccount,
   "/snapshots": viewSnapshots,

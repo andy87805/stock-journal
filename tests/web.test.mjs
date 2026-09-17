@@ -30,7 +30,7 @@ test("complete valuation includes verified cash but excludes unresolved options"
 });
 
 test("cashflows validate dates amounts and supported currencies", () => {
-  const base = { date: "2026-09-01", currency: "USD", direction: "deposit", amount: "10.25" };
+  const base = { date: "2026-09-01", currency: "USD", direction: "deposit", amount: "10.25", fxRate: "31.2" };
   assert.equal(validateCashflow(base, "2026-09-16").amount, 10.25);
   for (const change of [{ date: "2026-02-30" }, { date: "2027-01-01" }, { amount: "-2" }, { amount: "0" },
     { amount: "1,000" }, { amount: "NaN" }, { amount: "1.234" }, { currency: "EUR" }, { direction: "dividend" }]) {

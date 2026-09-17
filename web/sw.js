@@ -1,5 +1,5 @@
 // 快取名稱改動會觸發重新安裝並清掉舊快取。改了 app 殼層的快取策略時記得換版號。
-const CACHE = "stock-journal-v13";
+const CACHE = "stock-journal-v14";
 
 // 每次部署都會變的檔案：一律先走網路，離線才回退快取。
 // 之前這些是 cache-first，導致改版後使用者永遠看到舊版（sw.js 沒變就不會重新安裝，
@@ -16,6 +16,9 @@ const APP_SHELL = [
   "./account-backup.mjs",
   "./cashflows.mjs",
   "./cash-balance.mjs",
+  "./option-marks.mjs",
+  "./performance.mjs",
+  "./broker-baseline.mjs",
   "./firebase-config.js",
   "./manifest.webmanifest",
 ];

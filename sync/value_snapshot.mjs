@@ -2,6 +2,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
 import { cashForSnapshot } from "../web/cash-balance.mjs";
+import { optionValue } from "../web/option-marks.mjs";
 
 // Reuse the PWA accounting engine; fail if its extraction boundaries change.
 const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
@@ -35,12 +36,17 @@ export function valueSnapshot(data, now = new Date()) {
       shares: p.shares, cost, marketValue: q ? p.shares * q.price : null,
       pnl: q ? p.shares * q.price - cost : null, priceAt: q?.updatedAt || null });
   }
-  if ((data.options || []).some(o => o.status === "open")) issues.push("未平倉選擇權缺少市值");
+  const options = (data.options || []).filter(o => o.status === "open").map(o => ({
+    id: o.id, currency: o.currency, marketValue: optionValue(o, data.optionMarks?.[o.id], now),
+  }));
+  if (options.some(o => o.marketValue === null)) issues.push("未平倉選擇權缺少當日確認市值或結算紀錄");
   if (holdings.some(p => p.marketValue === null)) issues.push("部分持股缺少有效現價或同步時間");
   if (holdings.some(p => p.cost === null)) issues.push("部分持股缺少成本");
   const fx = data.fx && fresh(data.fx.updatedAt) && valid(data.fx.rate) && data.fx.rate > 0 ? data.fx : null;
   const convert = (amount, currency) => currency === "TWD" ? amount : currency === "USD" && fx ? amount * fx.rate : null;
   const values = holdings.map(p => p.marketValue === null ? null : convert(p.marketValue, p.currency));
+  const optionValues = options.map(o => o.marketValue === null ? null : convert(o.marketValue, o.currency));
+  if (optionValues.some(v => v === null)) issues.push("選擇權市值或換算匯率不完整");
   if (values.some(v => v === null)) issues.push("估值或匯率不完整");
   // Cash is not inferred from trade proceeds or settlements.
   const cash = cashForSnapshot(data.cashBalance, now);
@@ -49,12 +55,18 @@ export function valueSnapshot(data, now = new Date()) {
   if (cash && cashTwd === null) issues.push("現金換算缺少有效匯率");
   if ((data.positions || []).some(p => p.cond && p.cond !== "Cash")) issues.push("融資融券負債與擔保品尚未完整估值");
   const known = values.reduce((sum, v) => sum + (v ?? 0), 0);
+  const optionTotal = optionValues.every(v => v !== null) ? optionValues.reduce((s, v) => s + v, 0) : null;
   const complete = issues.length === 0 && cashTwd !== null;
-  return { schemaVersion: 2, capturedAt: now.toISOString(), holdings, cash,
+  const benchmarks = {};
+  for (const [key, q] of Object.entries(data.benchmarks || {})) {
+    const valueTwd = q && fresh(q.priceAt) && valid(q.price) && q.price > 0 ? convert(q.price, q.currency) : null;
+    if (valueTwd !== null) benchmarks[key] = { ...q, valueTwd };
+  }
+  return { schemaVersion: 3, capturedAt: now.toISOString(), holdings, cash, options, optionValueTwd: optionTotal, benchmarks,
     fx: fx ? { rate: fx.rate, updatedAt: fx.updatedAt, base: "USD", quote: "TWD" } : null,
     knownHoldingsValueTwd: known,
     holdingsComplete: values.every(v => v !== null) && book.issues.length === 0,
-    cashValueTwd: cashTwd, totalAssetsTwd: complete ? known + cashTwd : null, complete, issues: [...new Set(issues)] };
+    cashValueTwd: cashTwd, totalAssetsTwd: complete ? known + cashTwd + optionTotal : null, complete, issues: [...new Set(issues)] };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { process.stdout.write(JSON.stringify(valueSnapshot(JSON.parse(fs.readFileSync(0, "utf8"))))); }

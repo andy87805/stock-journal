@@ -318,7 +318,18 @@ document ID = broker 名稱（`"sinopac"` / `"schwab"` / `"calendar"`）。
 ## 認證
 
 - Python 端：Firebase Admin SDK + 服務帳戶（`FIREBASE_SERVICE_ACCOUNT`，接受 base64 或原始 JSON），完全繞過 Security Rules
-- PWA 端：Firebase Auth Email/Password，只有一個帳號。PWA 在公開網址上，匿名登入等於門戶大開，所以 `firestore.rules` 把讀寫綁死在那一個 UID（`OWNER_UID`）
+- PWA 端：Firebase Auth Email/Password，可自行註冊；擁有者或已驗證信箱且列於 allowlist 的帳號才能使用。個人集合位於 users/{uid}，僅本人可讀寫；市場行情為共用唯讀資料。
+
+## 2026-09-17 目前版本補充（優先於下方舊版快照說明）
+
+- `users/{uid}/optionMarks/{optionId}`：amount（USD 整筆剩餘部位市值；買方非負、賣方負債非正）、currency、identity、asOf、confirmed、source=manual。identity 是合約規格、剩餘口數及原始交易事件的 canonical JSON。僅同一台灣日期、原合約未變且未過到期日有效；不可拿權利金充當現價。
+- assetSnapshots schemaVersion=3：新增 options（id/currency/marketValue）、optionValueTwd、benchmarks。完整時 totalAssetsTwd=knownHoldingsValueTwd+cashValueTwd+optionValueTwd，負選擇權市值會扣除；資料不完整仍為 null。
+- benchmarks 為 SPY、0050，各存 price/currency/priceAt/source/returnType=price-only/valueTwd。使用原始行情時間，最長四日內有效。無行情不寫入該點，不能視為零報酬。歷史快照不回填，行情來源非官方 Yahoo 介面可能失效。
+- cashflows 新增 fxRate：TWD=1；USD 需使用者填入交易當日 1 USD 的台幣匯率。舊資料缺匯率會阻止該期間績效，可作廢後重新登錄，不回填今日匯率。
+- `users/{uid}/reconciliationBaselines/{autoId}`：symbol/market/currency/shares/cost/pnl/asOf/recordedAt/source=manual-broker-statement；comparison 保存 appAt、metrics（broker/app/delta）與 warning。沒有唯一 App 部位時比較值 null，不推定零庫存。明確顯示不同估值時點，數值相同不自動判定對帳完成。
+- performanceReport 僅處理使用者確認完整外部現金流且起迄／中間快照均完整的期間。以日末權重連結 Modified Dietz，並由調整後指數計算觀測點最大回撤；不宣稱精確 TWR 或盤中回撤。起日現金流已包含於起日資產，區間採 (起日, 迄日]。日期型流量與非收盤快照造成近似誤差。
+- 個人備份新增 optionMarks、reconciliationBaselines；不改共用行情或其他使用者資料。
+
 # 2026-09-16 個人操作紀錄補充
 
 - `users/{uid}/settings/cashBalance`：balances（TWD/USD 均為明確數字，可負數）、confirmed:true、asOf（ISO8601）、source:manual。表示使用者確認的投資帳戶整體淨現金，僅供相同台灣日期快照使用。
