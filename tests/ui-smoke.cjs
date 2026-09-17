@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export function (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
@@ -27,18 +27,31 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       document.getElementById('view').classList.remove('hidden');
       state.snapshots=[{date:'2026-09-01',complete:true,totalAssetsTwd:1000,holdingsComplete:true,knownHoldingsValueTwd:1000,benchmarks:{SPY:{valueTwd:100}}},{date:'2026-09-11',complete:true,totalAssetsTwd:1100,holdingsComplete:true,knownHoldingsValueTwd:1100,benchmarks:{SPY:{valueTwd:105}}}];
       state.options=[{id:'test',underlying:'TEST',market:'US',currency:'USD',expiry:'2099-10-16',kind:'C',strike:100,side:'short',remainingContracts:2,contracts:2,status:'open',staleOpen:false,events:[],realizedPnl:null}];
+      state.positions=[{symbol:'2330',market:'TW',currency:'TWD',shares:1,marketValue:600,totalCost:500},{symbol:'0050',market:'TW',currency:'TWD',shares:1,marketValue:300,totalCost:250},{symbol:'TEST',market:'TW',currency:'TWD',shares:1,marketValue:100,totalCost:80}];
+      state.symbols={'TW:2330':{name:'台積電'},'TW:0050':{name:'元大台灣50'}};
     ` });
     const results = [];
     for (const theme of ["dark", "light"]) for (const width of [375, 430, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
-      for (const route of ["/performance", "/options", "/reconciliation", "/snapshots", "/cashflows"]) {
+      for (const route of ["/performance", "/options", "/reconciliation", "/snapshots", "/cashflows", "/exposure"]) {
         await page.evaluate(route => { location.hash = "#" + route; render(); }, route);
         if (route === "/performance") {
           await page.locator("#view input[type=checkbox]").check();
           await page.getByRole("button", { name: "計算績效" }).click();
           assert.match(await page.locator("#view").innerText(), /10\.00%/);
           assert.equal(await page.locator("#view svg.chart").count(), 2);
+        }
+        if (route === "/exposure") {
+          assert.equal(await page.locator('.exposure-arc').count(), 3);
+          await page.locator('.exposure-item').first().click();
+          assert.equal(await page.locator('.exposure-center-pct').innerText(), '60.0%');
+          assert.equal(await page.locator('.exposure-arc.is-dimmed').count(), 2);
+          assert.equal(await page.locator('.exposure-item[aria-pressed=true]').count(), 1);
+          await page.keyboard.press('Escape');
+          assert.equal(await page.locator('.exposure-center-pct').innerText(), '100%');
+          assert.equal(await page.locator('.exposure-arc.is-dimmed').count(), 0);
+          if (process.env.EXPOSURE_SCREENSHOT && width === 375 && theme === 'dark') await page.screenshot({path:process.env.EXPOSURE_SCREENSHOT,fullPage:true,animations:'disabled'});
         }
         const result = await page.evaluate(() => ({ width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,
           error: document.querySelector("#view").innerText.includes("資料需要核對") }));
@@ -48,6 +61,36 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         if (process.env.UI_SCREENSHOT && width === 375 && theme === "dark" && route === "/performance") await page.screenshot({ path: process.env.UI_SCREENSHOT, fullPage: true });
       }
     }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => {
+      location.hash='#/exposure';state.positions=state.positions.slice(0,1);render();
+    });
+    assert.equal(await page.locator('.exposure-arc').getAttribute('stroke-dasharray'), '100 100');
+    assert.equal(await page.locator('.exposure-arc').evaluate(n=>getComputedStyle(n).animationName), 'none');
+    await page.locator('.exposure-item').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.exposure-item').getAttribute('aria-pressed'), 'true');
+    await page.getByRole('button',{name:'清除選取，顯示全部曝險'}).click();
+    assert.equal(await page.locator('.exposure-item').getAttribute('aria-pressed'), 'false');
+    await page.setViewportSize({width:375,height:950});
+    await page.evaluate(() => {
+      state.positions=Array.from({length:31},(_,i)=>({symbol:'LONG'+i,market:'TW',currency:'TWD',shares:1,marketValue:(31-i)*100,totalCost:100}));
+      state.symbols['TW:LONG0']={name:'非常長的公司及基金分類名稱'.repeat(8)};render();
+    });
+    await page.locator('.exposure-arc').first().dispatchEvent('click');
+    assert.equal(await page.locator('.exposure-item[aria-pressed=true]').count(),1);
+    assert.equal(await page.locator('.exposure-item').count(),31);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+    await page.getByRole('button',{name:'產業',exact:true}).click();
+    assert.ok(await page.locator('.exposure-item').count()>0);
+    await page.evaluate(() => {
+      state.positions=[{symbol:'UNKNOWN',market:'TW',currency:'TWD',marketValue:null,totalCost:null}];render();
+    });
+    assert.match(await page.locator('#view').innerText(),/尚無可呈現/);
+    await page.evaluate(() => {
+      state.positions=[];render();
+    });
+    assert.match(await page.locator('#view').innerText(), /目前沒有持股/);
     // Exercise actual form callbacks against an in-memory transaction adapter.
     await page.evaluate(() => {
       window.db = {};

@@ -33,6 +33,7 @@ import { validateCashBalance } from "./cash-balance.mjs";
 import { validateOptionMark, optionValue } from "./option-marks.mjs";
 import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
+import { exposureView } from "./exposure-view.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -2799,25 +2800,12 @@ function viewExposure() {
   }
 
   const slices = [...totals.entries()]
-    .map(([name, value]) => ({ name, value }))
+    .map(([name, value]) => {
+      const p = positions.find(p => p.symbol === name);
+      const company = mode === "symbol" && p ? symbolName(name, p.market) : "";
+      return { name, value, label: company ? company + " " + name : name };
+    })
     .sort((a, b) => b.value - a.value);
-  const total = slices.reduce((s, x) => s + x.value, 0);
-
-  const legend = el(
-    "div",
-    { class: "legend" },
-    slices.map((s, i) =>
-      el("div", { class: "legend-item" }, [
-        el("span", {
-          class: "swatch",
-          style: `background:${DONUT_COLORS[i % DONUT_COLORS.length]}`,
-        }),
-        el("span", { class: "name", text: s.name }),
-        el("span", { class: "mono muted", text: fmtMoney(s.value, currency) }),
-        el("span", { class: "pct mono", text: `${fmtNum((s.value / total) * 100, 1)}%` }),
-      ])
-    )
-  );
 
   const controls = segmented(
     [
@@ -2854,14 +2842,14 @@ function viewExposure() {
   }
 
   const sourceNote =
-    "永豐部位用券商給的市值，手動部位有填現價才用市值，其餘用成本。產業對照表在 web/app.js 的 SECTORS，可自行擴充。";
+    "沿用原本估值：券商市值／手動現價，缺價以成本替代，並非全部即時市值。此圖僅涵蓋持股，不含現金或選擇權；產業依內建分類，ETF 未穿透成分股。顏色只區分類別，不代表漲跌或風險高低。";
   const scopeNote = merged
     ? `已把美股按 1 USD = ${fmtMoney(usdTwdRate(), "TWD", 3)} 換算成台幣後合併計算。`
     : `以 ${currency} 計價的部位。`;
 
   frag.appendChild(
     box("持股曝險比例", [
-      el("div", { class: "box-body" }, [donutChart(slices), legend]),
+      exposureView(slices, { currency, mode, formatMoney: fmtMoney, formatNumber: fmtNum, colors: DONUT_COLORS }),
       el("div", {
         class: "box-body",
         style: "border-top:1px solid var(--border-muted)",
