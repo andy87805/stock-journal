@@ -34,6 +34,7 @@ import { validateOptionMark, optionValue } from "./option-marks.mjs";
 import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
 import { exposureView } from "./exposure-view.mjs";
+import { pnlView } from "./pnl-view.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -2713,7 +2714,7 @@ function viewChart() {
   let running = 0;
   const points = ordered.map((b) => {
     running += b.sum;
-    return { label: b.label, value: running };
+    return { key: b.key, label: b.label, period: b.sum, value: running };
   });
 
   const controls = el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [
@@ -2742,20 +2743,7 @@ function viewChart() {
       : null,
   ]);
 
-  const body =
-    points.length >= 2
-      ? el("div", { class: "box-body" }, [
-          el("div", { class: "chart-wrap" }, [lineChart(points, currency)]),
-          el("div", {
-            class: "row-sub",
-            style: "margin-top:8px",
-            text: `累計已實現損益（${currency}），依平倉日期分組`,
-          }),
-        ])
-      : blankslate(
-          points.length ? "資料點不足" : "尚無已實現損益",
-          points.length ? "同一分組只有一個資料點，換成較小的分組單位試試" : "有平倉紀錄後才會出現走勢"
-        );
+  const body = pnlView(points, { currency, formatMoney: fmtMoney, formatNumber: fmtNum });
 
   const frag = document.createDocumentFragment();
   frag.appendChild(marketBar());

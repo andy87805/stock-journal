@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export function (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
@@ -29,12 +29,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.options=[{id:'test',underlying:'TEST',market:'US',currency:'USD',expiry:'2099-10-16',kind:'C',strike:100,side:'short',remainingContracts:2,contracts:2,status:'open',staleOpen:false,events:[],realizedPnl:null}];
       state.positions=[{symbol:'2330',market:'TW',currency:'TWD',shares:1,marketValue:600,totalCost:500},{symbol:'0050',market:'TW',currency:'TWD',shares:1,marketValue:300,totalCost:250},{symbol:'TEST',market:'TW',currency:'TWD',shares:1,marketValue:100,totalCost:80}];
       state.symbols={'TW:2330':{name:'台積電'},'TW:0050':{name:'元大台灣50'}};
+      state.realized=[100,-40,200,-80,120].map((pnl,i)=>({symbol:'TEST',market:'TW',currency:'TWD',sellDate:new Date(2026,i,12),pnl,entryCost:100}));
     ` });
     const results = [];
     for (const theme of ["dark", "light"]) for (const width of [375, 430, 1440]) {
       await page.setViewportSize({ width, height: 950 });
       await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
-      for (const route of ["/performance", "/options", "/reconciliation", "/snapshots", "/cashflows", "/exposure"]) {
+      for (const route of ["/performance", "/options", "/reconciliation", "/snapshots", "/cashflows", "/exposure", "/chart"]) {
         await page.evaluate(route => { location.hash = "#" + route; render(); }, route);
         if (route === "/performance") {
           await page.locator("#view input[type=checkbox]").check();
@@ -53,6 +54,29 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
           assert.equal(await page.locator('.exposure-arc.is-dimmed').count(), 0);
           if (process.env.EXPOSURE_SCREENSHOT && width === 375 && theme === 'dark') await page.screenshot({path:process.env.EXPOSURE_SCREENSHOT,fullPage:true,animations:'disabled'});
         }
+        if (route === '/chart') {
+          assert.match(await page.locator('.pnl-metric').first().innerText(),/300/);
+          await page.locator('.pnl-svg').evaluate(svg=>{
+            const rect=svg.getBoundingClientRect();
+            svg.dispatchEvent(new PointerEvent('pointerdown',{clientX:rect.left+rect.width*68/720,pointerType:'touch',bubbles:true}));
+          });
+          assert.equal(await page.locator('.pnl-date').innerText(),'2026-01');
+          await page.getByRole('slider',{name:'查看損益期間'}).focus();
+          await page.keyboard.press('Home');
+          assert.equal(await page.locator('.pnl-date').innerText(),'2026-01');
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await page.locator('.pnl-date').innerText(),'2026-02');
+          await page.getByRole('button',{name:'單期損益',exact:true}).click();
+          assert.equal(await page.locator('.pnl-bar.is-negative').count(),2);
+          assert.equal(await page.locator('.pnl-bar').count(),5);
+          await page.getByRole('button',{name:'累計曲線',exact:true}).click();
+          await page.getByRole('slider',{name:'查看損益期間'}).focus();
+          await page.keyboard.press('End');
+          if(process.env.PNL_SCREENSHOT && width===375 && theme==='dark') {
+            await page.evaluate(()=>window.scrollTo(0,0));
+            await page.screenshot({path:process.env.PNL_SCREENSHOT,fullPage:true,animations:'disabled'});
+          }
+        }
         const result = await page.evaluate(() => ({ width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,
           error: document.querySelector("#view").innerText.includes("資料需要核對") }));
         results.push({ theme, route, ...result });
@@ -62,6 +86,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       }
     }
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(()=>{location.hash='#/chart';render();});
+    assert.equal(await page.locator('.pnl-line').evaluate(n=>getComputedStyle(n).animationName),'none');
+    await page.getByRole('button',{name:'年',exact:true}).click();
+    assert.equal(await page.locator('.pnl-line').count(),0);
+    assert.equal(await page.getByRole('slider',{name:'查看損益期間'}).isDisabled(),true);
+    await page.evaluate(()=>{state.realized=[];render();});
+    assert.match(await page.locator('#view').innerText(),/尚無已實現損益/);
     await page.evaluate(() => {
       location.hash='#/exposure';state.positions=state.positions.slice(0,1);render();
     });
