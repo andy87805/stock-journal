@@ -242,6 +242,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.corporateActions = [];
       state.schwabPositions = null;
       window.updateDoc = async (ref, value) => { fakeWrites.push({ path: ref.path, value }); };
+      window.myDoc = (name, id) => ({ path: "users/" + session.uid + "/" + name + "/" + id });
       location.hash = "#/ledger"; render();
     });
     const header = '"Symbol","Description","Qty (Quantity)","Price","Price Chng $ (Price Change $)","Price Chng % (Price Change %)","Mkt Val (Market Value)","Day Chng $ (Day Change $)","Day Chng % (Day Change %)","Cost Basis","Gain $ (Gain/Loss $)","Gain % (Gain/Loss %)","Reinvest?","Reinvest Capital Gains?","Asset Type",';
@@ -267,9 +268,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       [positionsWrite.value, basisWrite.value]);
     assert.match(await page.locator("#view").innerText(), /已由嘉信持股檔算出 CMCSA 保留 94\.5313%/);
     const json = { FromDate: "01/01/2026", ToDate: "12/10/2026", BrokerageTransactions: [
-      { Date: "01/06/2026 as of 01/02/2026", Action: "Cash In Lieu", Symbol: "VSNT", Description: "VERSANT", Quantity: "", Price: "", "Fees & Comm": "", Amount: "$12.34" }] };
+      { Date: "01/06/2026 as of 01/02/2026", Action: "Cash In Lieu", Symbol: "VSNT", Description: "VERSANT", Quantity: "", Price: "", "Fees & Comm": "", Amount: "$12.34" },
+      { Date: "08/19/2024", Action: "Reverse Split", Symbol: "ZZZQ", Description: "TEST", Quantity: "3", Price: "", "Fees & Comm": "", Amount: "" }] };
     await page.evaluate((text) => handleSchwabFile(new File([text], "tx.json")), JSON.stringify(json));
+    // 卡在已下市股票的公司行動：可以整檔不計入，預覽立刻重算
+    assert.match(await page.locator("#importPanel").innerText(), /1 列需要核對[\s\S]*ZZZQ/);
+    assert.equal(await page.getByRole("button", { name: "確認匯入" }).isDisabled(), true);
+    await page.getByRole("button", { name: "不計入 ZZZQ" }).click();
+    assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.ignoredSymbols]),
+      ["users/synthetic/settings/import", ["ZZZQ"]]);
     importText = await page.locator("#importPanel").innerText();
+    assert.doesNotMatch(importText, /需要核對/);
     assert.match(importText, /VSNT 零股現金 \$12\.34 會一起寫入/);
     assert.equal(await page.getByRole("button", { name: "確認匯入" }).isDisabled(), false);
     // 首頁：記成台股的 AIPO，嘉信 8 = App 美股 5 + 這筆 3 → 建議改成美股，一鍵改

@@ -11,6 +11,8 @@ export const SYMBOL_ALIASES = {
   "US:PBRA": "PBR/A",
   // EchoStar 2026-06-24 代號由 SATS 改為 ECHO，持股頁已是 ECHO
   "US:SATS": "ECHO",
+  // Faraday Future 2025 年代號由 FFIE 改為 FFAI（嘉信兩者描述相同：FARADAY FUTURE INTELLIGE CLASS A）
+  "US:FFIE": "FFAI",
 };
 
 export const canonicalSymbol = (market, symbol) => {

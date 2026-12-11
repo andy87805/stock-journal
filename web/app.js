@@ -2716,7 +2716,10 @@ async function handleSchwabFile(file) {
       renderPositionsPreview(panel, positions, file.name);
       return;
     }
-    parsed = parseSchwabExport(JSON.parse(text), state.settings.ignoredSymbols || []);
+    const json = JSON.parse(text);
+    parsed = parseSchwabExport(json, state.settings.ignoredSymbols || []);
+    // 預覽裡按「不計入這檔」後，用更新後的忽略清單重新解析同一份檔案
+    parsed.reparse = (ignored) => parseSchwabExport(json, ignored);
   } catch (err) {
     panel.replaceChildren(
       el("div", { class: "flash", text: `這個檔案讀不出來：${err.message}。請確認是從嘉信網站「輸出交易數據」選 JSON 匯出的原始檔。` })
@@ -2811,6 +2814,28 @@ function renderImportPreview(panel, parsed, filename) {
     children.push(el("div", { class: "row-sub" },
       parsed.unclassified.slice(0, 10).map((u) =>
         el("div", { text: `${u.date} ${u.action} ${u.symbol} — ${u.why}` }))));
+    // 已下市、早已賣光的股票卡在公司行動時，最實際的做法是整檔不計入（之後匯入與抓現價都跳過）
+    const skippable = [...new Set(parsed.unclassified.map((u) => u.symbol)
+      .filter((sym) => /^[A-Z][A-Z./]{0,9}$/.test(sym) && sym !== "VSNT"))];
+    if (skippable.length && parsed.reparse) {
+      children.push(el("p", { class: "row-sub", text: "如果是已經下市或早就賣光、不想核對的股票，可以整檔不計入：" +
+        "這檔的交易、股利與已實現損益都不會列入 App，之後匯入也會自動跳過，可在設定的忽略清單取消。" }));
+      children.push(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, skippable.map((sym) =>
+        el("button", { class: "btn btn-sm", text: `不計入 ${sym}`, onclick: async (ev) => {
+          if (!confirm(`${sym} 整檔不計入（交易、股利、已實現損益都不列入），之後匯入也會跳過？`)) return;
+          ev.currentTarget.disabled = true;
+          try {
+            const next = [...new Set([...(state.settings.ignoredSymbols || []), sym])];
+            await setIgnoredSymbols(next);
+            const again = parsed.reparse(next);
+            again.reparse = parsed.reparse;
+            renderImportPreview(panel, again, filename);
+          } catch (err) {
+            status.textContent = `更新失敗：${err.message}`;
+            ev.currentTarget.disabled = false;
+          }
+        } }))));
+    }
   }
 
   children.push(el("div", { style: "display:flex;gap:8px;margin-top:12px" }, [

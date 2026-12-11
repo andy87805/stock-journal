@@ -47,6 +47,7 @@ SYMBOL_ALIASES = {
     "US:BRKB": "BRK/B",
     "US:PBRA": "PBR/A",
     "US:SATS": "ECHO",
+    "US:FFIE": "FFAI",
 }
 
 
