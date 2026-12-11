@@ -13,10 +13,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export (?:async )?(?:function|const) (\w+)/g)].map(m => m[1]);
-      await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
+      await page.addScriptTag({ content: "(()=>{" + source.replace(/^import .*$/gm, "").replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
     }
     const source = fs.readFileSync("web/app.js", "utf8");
     await page.addScriptTag({ content: fs.readFileSync("web/sectors.mjs", "utf8").replace(/export /g, "") + fs.readFileSync("web/symbol-aliases.mjs", "utf8").replace(/export /g, "") + 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
@@ -176,6 +176,37 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.match(await page.locator("#view").innerText(), /已儲存/);
     assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.twdSource, fakeWrites.at(-1).value.balances]),
       ["users/synthetic/settings/cashBalance", "sinopac", { TWD: null, USD: 12 }]);
+    // 曝險頁：槓桿 ETF 換算與配置目標；總覽：較前一份快照的價格變動（手機寬度）
+    await page.setViewportSize({ width: 375, height: 950 });
+    await page.evaluate(() => {
+      state.positions = [
+        { symbol: "TSLA", market: "US", currency: "USD", shares: 10, marketValue: 700, totalCost: 600 },
+        { symbol: "TSLL", market: "US", currency: "USD", shares: 10, marketValue: 150, totalCost: 200 },
+        { symbol: "0050", market: "TW", currency: "TWD", shares: 100, marketValue: 4500, totalCost: 4000 },
+      ];
+      state.fx = { USDTWD: { rate: 30, updatedAt: new Date() } };
+      state.targets = { currency: { TWD: 50, USD: 50 }, assetClass: null, maxSymbolPct: 40, tolerancePct: 5 };
+      location.hash = "#/exposure"; render();
+    });
+    const exposureText = await page.locator("#view").innerText();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    if (process.env.EXPOSURE_SCREENSHOT) await page.screenshot({ path: process.env.EXPOSURE_SCREENSHOT, fullPage: true });
+    assert.match(exposureText, /槓桿 ETF 換算後的標的曝險[\s\S]*TSLL/);
+    assert.match(exposureText, /配置目標與偏離[\s\S]*幣別 · USD[\s\S]*超配/);
+    await page.getByLabel("幣別 TWD 目標 %").fill("60");
+    await page.getByRole("button", { name: "儲存配置目標" }).click();
+    assert.match(await page.locator("#view").innerText(), /加總要是 100/);
+    await page.getByLabel("幣別 USD 目標 %").fill("40");
+    await page.getByRole("button", { name: "儲存配置目標" }).click();
+    assert.match(await page.locator("#view").innerText(), /已儲存/);
+    assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.currency]),
+      ["users/synthetic/settings/targets", { TWD: 60, USD: 40 }]);
+    await page.evaluate(() => {
+      state.snapshots = [{ date: "2000-01-01", holdings: [{ symbol: "0050", market: "TW", currency: "TWD", shares: 100, marketValue: 4000 }] }];
+      location.hash = "#/"; render();
+    });
+    assert.match(await page.locator("#view").innerText(), /較 01-01 價格變動[\s\S]*NT\$500/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     // 分頁：次要分頁收在「更多」，目前頁在裡面時自動展開
     await page.evaluate(() => { location.hash = "#/"; render(); });
     assert.equal(await page.locator("#moreNav").isHidden(), true);

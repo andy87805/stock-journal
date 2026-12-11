@@ -39,6 +39,7 @@ import { isEtf, resolveSector } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
 import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
+import { leveragedExposure, validateTargets, targetDeviations, dailyPriceChange, TARGET_GROUPS, TARGET_LABELS } from "./allocation.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -69,7 +70,7 @@ const sharedDoc = (name, id) => doc(db, name, id);
 const state = {
   cashflowsLoaded: false, snapshotsLoaded: false,
   optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-  brokerCash: null, cashBalance: null,
+  brokerCash: null, cashBalance: null, targets: null,
   cashflows: [],
   cashflowsError: "",
   snapshots: [],
@@ -710,7 +711,7 @@ function unsubscribeAll() {
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-    brokerCash: null, cashBalance: null,
+    brokerCash: null, cashBalance: null, targets: null,
     positions: [], realized: [], lots: [], trades: [], dividends: [], options: [],
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
@@ -721,6 +722,9 @@ function subscribe() {
   unsubs.push(onSnapshot(myDoc("brokerCash", "sinopac"), snap => {
     state.brokerCash = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.brokerCash = null; }));
+  unsubs.push(onSnapshot(myDoc("settings", "targets"), snap => {
+    state.targets = snap.exists() ? snap.data() : null; scheduleRender();
+  }, () => { state.targets = null; }));
   unsubs.push(onSnapshot(myDoc("settings", "cashBalance"), snap => {
     state.cashBalance = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.cashBalance = null; }));
@@ -1870,8 +1874,16 @@ function viewDashboard() {
     .filter(Boolean)
     .join(" · ");
 
+  // 跟前一份快照比的持股價格變動（全部市場一起算，不受市場鏡片影響會誤導，所以只在「全部」顯示）
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const prevSnapshot = [...state.snapshots].reverse().find((s) => String(s.date) < today);
+  const daily = viewOptions.market === "all" && prevSnapshot ? dailyPriceChange(prevSnapshot, allPositions(), usdTwdRate()) : null;
+
   const grid = el("div", { class: "stat-grid" }, [
     statTile("目前市值", Object.keys(value).length ? tileValue(value) : "—", valueSub),
+    daily ? statTile(`較 ${daily.since.slice(5)} 價格變動`, fmtMoney(daily.changeTwd, "TWD"),
+      `${daily.changePct > 0 ? "+" : ""}${fmtNum(daily.changePct, 2)}% · ${daily.covered} 檔` +
+      (daily.skipped ? `，${daily.skipped} 檔無法比較` : "") + " · 不含當日買賣與匯率", pnlClass(daily.changeTwd)) : null,
     statTile("持股成本", tileValue(cost), `${positions.length} 檔`),
     statTile(
       "未實現損益",
@@ -2853,7 +2865,110 @@ function viewExposure() {
       ]),
     ], controls)
   );
+  frag.append(...exposureExtras(positions, exposureValue));
   return frag;
+}
+
+// 曝險頁下方：槓桿 ETF 換算後的標的曝險、再平衡目標偏離。都以新台幣計，換算不了就不顯示。
+function exposureExtras(positions, exposureValue) {
+  const merged = new Map();
+  for (const p of positions) {
+    const v = toTwd(exposureValue(p), p.currency);
+    if (v === null) return [];
+    const key = symbolKey(p.market, p.symbol);
+    const name = symbolName(p.symbol, p.market);
+    const row = merged.get(key) || { key, symbol: p.symbol, market: p.market, currency: p.currency, valueTwd: 0,
+      assetClass: isEtf(p.symbol, p.market) || /ETF\b/i.test(name) ? "ETF" : "個股" };
+    row.valueTwd += v;
+    merged.set(key, row);
+  }
+  const rows = [...merged.values()];
+  const total = rows.reduce((s, r) => s + r.valueTwd, 0);
+  if (!total) return [];
+  const out = [];
+
+  const lev = leveragedExposure(rows, total);
+  if (lev.length) {
+    out.push(box("槓桿 ETF 換算後的標的曝險", [
+      ...lev.map((g) => el("div", { class: "box-row" }, [
+        el("div", { class: "row-main" }, [
+          el("div", { class: "row-title" }, [symbolLabel(g.underlying, g.market)]),
+          el("div", { class: "row-sub", text: `直接持有 ${fmtMoney(g.directTwd, "TWD")}（${fmtNum(g.directPct, 1)}%）＋ ` +
+            g.sources.map((s) => `${s.symbol} ${fmtMoney(s.valueTwd, "TWD")} × ${s.factor}`).join("、") }),
+        ]),
+        el("div", { class: "row-right" }, [
+          el("div", { class: "mono", text: fmtMoney(g.effectiveTwd, "TWD") }),
+          el("div", { class: "row-sub", text: `相當於持股 ${fmtNum(g.effectivePct, 1)}%` }),
+        ]),
+      ])),
+      el("div", { class: "box-body" }, [el("p", { class: "row-sub", text:
+        "名目曝險 = 槓桿 ETF 市值 × 倍數，只代表當天漲跌的敏感度；每日重設的槓桿 ETF 長期報酬不等於標的報酬 × 倍數，盤整時會耗損。" })]),
+    ]));
+  }
+
+  if (viewOptions.market === "all") {
+    const groups = { currency: {}, assetClass: {}, symbol: {} };
+    for (const r of rows) {
+      groups.currency[r.currency] = (groups.currency[r.currency] || 0) + r.valueTwd;
+      groups.assetClass[r.assetClass] = (groups.assetClass[r.assetClass] || 0) + r.valueTwd;
+      groups.symbol[r.key] = r.valueTwd;
+    }
+    out.push(targetsBox(groups, total));
+  }
+  return out;
+}
+
+function targetsBox(groups, total) {
+  const t = state.targets;
+  const devs = targetDeviations(t, groups, total);
+  const children = [];
+  if (t) {
+    if (!devs.some((d) => d.status !== "ok")) {
+      children.push(el("div", { class: "box-body" }, [el("p", { class: "row-sub", text: `目前配置都在容許偏離 ±${t.tolerancePct}% 內。` })]));
+    }
+    for (const d of devs) {
+      const label = d.dimension === "symbol" ? `單檔上限 · ${d.key.split(":")[1]}` : `${TARGET_LABELS[d.dimension]} · ${d.key}`;
+      const action = d.status === "ok" ? "在容許範圍內" : d.diffTwd > 0 ? `超配，約需減碼 ${fmtMoney(d.diffTwd, "TWD")}` : `低配，約需加碼 ${fmtMoney(-d.diffTwd, "TWD")}`;
+      children.push(el("div", { class: "box-row" }, [
+        el("div", { class: "row-main" }, [el("div", { class: "row-title", text: label }), el("div", { class: "row-sub", text: action })]),
+        el("div", { class: "row-right" }, [
+          el("div", { class: "mono", text: `${d.status === "ok" ? "" : d.diffPct > 0 ? "▲ " : "▼ "}${fmtNum(d.actualPct, 1)}%` }),
+          el("div", { class: "row-sub", text: `目標 ${fmtNum(d.targetPct, 1)}%` }),
+        ]),
+      ]));
+    }
+  }
+  const form = el("form", { class: "box-body" });
+  const fields = {};
+  for (const [dim, keys] of Object.entries(TARGET_GROUPS)) {
+    for (const key of keys) {
+      const id = `target-${dim}-${key}`;
+      fields[`${dim}.${key}`] = el("input", { id, inputmode: "decimal", value: t?.[dim]?.[key] ?? "" });
+      form.appendChild(el("div", { class: "field" }, [el("label", { for: id, text: `${TARGET_LABELS[dim]} ${key} 目標 %` }), fields[`${dim}.${key}`]]));
+    }
+  }
+  for (const [key, label] of [["maxSymbolPct", "單檔上限 %（選填）"], ["tolerancePct", "容許偏離 ±%（預設 5）"]]) {
+    fields[key] = el("input", { id: "target-" + key, inputmode: "decimal", value: t?.[key] ?? "" });
+    form.appendChild(el("div", { class: "field" }, [el("label", { for: "target-" + key, text: label }), fields[key]]));
+  }
+  const status = el("p", { class: "row-sub", role: "status" });
+  const button = el("button", { type: "submit", class: "btn", text: "儲存配置目標" });
+  const uid = session.uid;
+  form.onsubmit = async (event) => {
+    event.preventDefault(); button.disabled = true;
+    try {
+      const input = { maxSymbolPct: fields.maxSymbolPct.value, tolerancePct: fields.tolerancePct.value };
+      for (const [dim, keys] of Object.entries(TARGET_GROUPS)) input[dim] = Object.fromEntries(keys.map((k) => [k, fields[`${dim}.${k}`].value]));
+      const value = validateTargets(input);
+      if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
+      await setDoc(doc(db, "users", uid, "settings", "targets"), value);
+      status.textContent = "已儲存。";
+    } catch (err) { status.textContent = err.message; }
+    finally { button.disabled = false; }
+  };
+  form.append(el("p", { class: "row-sub", text: "比例以持股市值為分母（不含現金、選擇權）。每組留空代表不設目標；Claude 每週配置建議也會讀這份目標。" }), button, status);
+  children.push(form);
+  return box("配置目標與偏離", children);
 }
 
 function viewStats() {

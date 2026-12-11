@@ -673,3 +673,45 @@ test("Schwab import freshness uses completed runs and falls back to trade sync t
   assert.deepEqual([fresh.ageDays, fresh.stale], [6, false]);
   assert.deepEqual(schwabImportFreshness({}, now), { lastImportAt: null, ageDays: null, stale: true });
 });
+
+test("leveraged ETFs add notional exposure to their underlying", async () => {
+  const { leveragedExposure } = await import("../web/allocation.mjs");
+  const rows = [
+    { symbol: "TSLA", market: "US", valueTwd: 700 },
+    { symbol: "TSLL", market: "US", valueTwd: 150 },
+    { symbol: "NVDX", market: "US", valueTwd: 10 },
+    { symbol: "0050", market: "TW", valueTwd: 140 },
+  ];
+  const out = leveragedExposure(rows, 1000);
+  assert.deepEqual(out.map((r) => [r.underlying, r.directTwd, r.viaLeveragedTwd, r.effectiveTwd, r.effectivePct]),
+    [["TSLA", 700, 300, 1000, 100], ["NVDA", 0, 20, 20, 2]]);
+});
+
+test("rebalance targets validate and report deviations beyond tolerance", async () => {
+  const { validateTargets, targetDeviations } = await import("../web/allocation.mjs");
+  assert.throws(() => validateTargets({ currency: { TWD: "60", USD: "30" } }), /加總要是 100/);
+  assert.throws(() => validateTargets({ currency: { TWD: "60", USD: "" } }), /全部填寫/);
+  assert.throws(() => validateTargets({}), /至少設定/);
+  const t = validateTargets({ currency: { TWD: "50", USD: "50" }, maxSymbolPct: "10" }, new Date("2026-12-11T00:00:00Z"));
+  assert.deepEqual([t.assetClass, t.tolerancePct, t.maxSymbolPct], [null, 5, 10]);
+  const rows = targetDeviations(t, { currency: { TWD: 400, USD: 600 }, symbol: { "US:TSLA": 150, "TW:0050": 90 } }, 1000);
+  assert.deepEqual(rows.map((r) => [r.key, r.diffPct, r.diffTwd, r.status]),
+    [["TWD", -10, -100, "under"], ["USD", 10, 100, "over"], ["US:TSLA", 5, 50, "over"]]);
+});
+
+test("daily price change uses previous snapshot prices and current shares only", async () => {
+  const { dailyPriceChange } = await import("../web/allocation.mjs");
+  const prev = { date: "2026-12-10", holdings: [
+    { symbol: "2330", market: "TW", currency: "TWD", shares: 10, marketValue: 10000 },
+    { symbol: "BRKB", market: "US", currency: "USD", shares: 2, marketValue: 1000 },
+  ] };
+  const now = [
+    { symbol: "2330", market: "TW", currency: "TWD", shares: 10, marketValue: 10500 },
+    { symbol: "BRK/B", market: "US", currency: "USD", shares: 2, marketValue: 990 },
+    { symbol: "NEW", market: "US", currency: "USD", shares: 1, marketValue: 50 },
+  ];
+  const r = dailyPriceChange(prev, now, 30);
+  assert.deepEqual([r.since, r.changeTwd, r.covered, r.skipped], ["2026-12-10", 500 - 300, 2, 1]);
+  assert.equal(r.changePct, 0.5);
+  assert.equal(dailyPriceChange(null, now, 30), null);
+});
