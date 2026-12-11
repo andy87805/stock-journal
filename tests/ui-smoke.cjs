@@ -280,6 +280,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       ["users/synthetic/trades/m1", { market: "US", currency: "USD" }]);
     await page.evaluate(() => { location.hash = "#/reconciliation"; render(); });
     assert.match(await page.locator("#view").innerText(), /嘉信持股檔比對（美東 2026-12-11 匯出）[\s\S]*AIPO/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    // 每檔的說明文字要佔滿寬度，不能被擠成窄欄（iPhone 上曾經一字一行）
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll(".position-diff .row-sub")].every((n) => n.getBoundingClientRect().width > 250)));
+    if (process.env.POSITIONS_SCREENSHOT) await page.screenshot({ path: process.env.POSITIONS_SCREENSHOT });
     await page.evaluate(() => { location.hash = "#/cashflows"; render(); });
     assert.match(await page.locator("#view").innerText(), /嘉信持股檔（美東 2026-12-11 匯出）：Cash & Cash Investments \$1,234\.56/);
     await page.getByLabel(/美元現金改用嘉信持股檔/).check();

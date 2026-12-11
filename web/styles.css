@@ -936,3 +936,8 @@ main { max-width: 1080px; padding-top: 24px; }
   #tabnav { gap: 0; padding: 0 4px; }
   #tabnav a, .tabnav-more { padding: 10px 9px; }
 }
+
+/* 嘉信持股檔比對：每檔上下排列，窄螢幕不擠成一字一行 */
+.position-diff { padding: 10px 0; border-bottom: 1px solid var(--border, rgba(127,127,127,.2)); }
+.position-diff:last-child { border-bottom: 0; }
+.position-diff-numbers { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }

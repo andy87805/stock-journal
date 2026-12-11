@@ -2529,14 +2529,15 @@ function positionsDiffList(rows) {
       canonicalSymbol("US", t.symbol) === r.symbol);
     const wrongShares = wrong.reduce((sum, t) => sum + (t.side === "sell" ? -t.quantity : t.quantity), 0);
     const cost = (v) => (v === null || v === undefined ? "—" : fmtMoney(v, "USD", 2));
-    return el("div", { class: "box-row", style: "padding:6px 0" }, [
-      el("div", { class: "row-main" }, [
-        el("div", { class: "row-title" }, [symbolLabel(r.symbol, "US")]),
-        el("div", { class: "row-sub", text: POSITION_HINT[r.status] +
-          (wrong.length ? `。另有 ${wrong.length} 筆記成台股的手動交易（淨 ${fmtShares(wrongShares)} 股），可在首頁提示一鍵修正` : "") }),
+    // 手機寬度下三欄擠在一起會變成一字一行，改成上下排列
+    return el("div", { class: "position-diff" }, [
+      el("div", { class: "row-title" }, [symbolLabel(r.symbol, "US")]),
+      el("div", { class: "position-diff-numbers mono" }, [
+        el("span", { text: `股數 嘉信 ${fmtShares(r.brokerShares)}／App ${fmtShares(r.appShares)}` }),
+        el("span", { class: "muted", text: `成本 ${cost(r.brokerCost)}／${cost(r.appCost)}` }),
       ]),
-      el("div", { class: "row-right mono", text: `嘉信 ${fmtShares(r.brokerShares)}／App ${fmtShares(r.appShares)}` }),
-      el("div", { class: "row-sub mono", style: "text-align:right", text: `成本 ${cost(r.brokerCost)}／${cost(r.appCost)}` }),
+      el("div", { class: "row-sub", text: POSITION_HINT[r.status] +
+        (wrong.length ? `。另有 ${wrong.length} 筆記成台股的手動交易（淨 ${fmtShares(wrongShares)} 股），可在首頁提示一鍵修正` : "") }),
     ]);
   });
   return el("div", {}, [
