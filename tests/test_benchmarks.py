@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sync"))
-from snapshot_sync import fetch_benchmarks
+from snapshot_sync import fetch_benchmarks, unresolved_import
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -25,6 +25,15 @@ class BenchmarkTests(unittest.TestCase):
     def test_source_failure_does_not_fabricate_points(self):
         with patch("snapshot_sync.urlopen", side_effect=OSError("offline")):
             self.assertEqual(fetch_benchmarks(), {})
+
+
+
+class ImportStateTests(unittest.TestCase):
+    def test_runs_that_failed_before_writing_do_not_block_snapshots(self):
+        self.assertFalse(unresolved_import({"status": "interrupted"}))
+        self.assertTrue(unresolved_import({"status": "interrupted", "audit": {"newRecords": 3}}))
+        self.assertTrue(unresolved_import({"status": "running"}))
+        self.assertFalse(unresolved_import({"status": "completed"}))
 
 
 if __name__ == "__main__":

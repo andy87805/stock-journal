@@ -1282,6 +1282,7 @@ function parseSchwabExport(json, ignoredSymbols = []) {
         broker: "schwab", symbol, market: "US", currency: "USD",
         side: isBuy ? "buy" : "sell",
         quantity, price: perPar ? price / 100 : price, fee, tax: 0,
+        ...(perPar ? { priceBasis: "per-1-par" } : {}),
         tradeDate: `${date}T00:00:00Z`,
         externalId,
         action,
@@ -1539,8 +1540,13 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
     for (let j = 0; j < group.length; j++) {
       const existing = existingDocs[j];
       if (existing.exists()) existingRecords++;
-      if (existing.exists() && identity(existing.data()) !== identity(group[j].data)) {
-        throw new Error("匯入紀錄與既有成交 ID 衝突，尚未寫入；請先核對原始匯出檔。");
+      // 舊版把債券／定存單存成每 100 元面額的價格；同一筆換算成每 1 元面額屬於更正，可以覆蓋
+      const next = group[j].data;
+      const corrected = (old) => next.priceBasis === "per-1-par" && Number.isFinite(old.price) &&
+        identity({ ...old, price: old.price / 100 }) === identity(next);
+      if (existing.exists() && identity(existing.data()) !== identity(next) && !corrected(existing.data())) {
+        const when = String(next.tradeDate || next.payDate || "").slice(0, 10);
+        throw new Error(`匯入紀錄與既有成交 ID 衝突（${next.symbol || "現金"} ${when}），尚未寫入；請先核對原始匯出檔。`);
       }
     }
   }
@@ -3921,10 +3927,12 @@ function viewTrash() {
   frag.appendChild(el("h1", { class: "reconcile-title", text: "匯入紀錄" }));
   frag.appendChild(el("p", { class: "muted", text: "只記錄新版按下確認的匯入。新版有備份者可撤銷；之後修改過的資料不覆蓋。跨批次可能部分完成，進行中也可能表示頁面已關閉，請先核對。" }));
   if (state.importRunsError) frag.appendChild(el("div", { class: "flash", text: state.importRunsError }));
-  const labels = { running: "進行中／結果待確認", completed: "已完成", interrupted: "已中斷，請核對",
+  const labels = { running: "進行中／結果待確認", completed: "已完成", interrupted: "已中斷，請核對", rejected: "檢查未通過，未寫入任何資料",
     undoing: "撤銷中／結果待確認", undo_partial: "撤銷未完成，請核對後重試", undone: "已撤銷" };
   for (const run of state.importRuns) {
     const feedback = el("p", { class: "row-sub", role: "status" });
+    // 前置檢查（audit）之前就中斷的，一筆都沒寫入
+    if (run.status === "interrupted" && !run.audit) run.status = "rejected";
     const undoButton = run.journalVersion === 1 && ["completed", "interrupted", "undo_partial"].includes(run.status)
       ? el("button", { class: "btn btn-sm btn-danger", text: "撤銷這次匯入", onclick: async event => {
         if (!confirm("將移除本次新增資料，還原被覆寫的資料。之後已修改者會擋下，可能部分完成。確定撤銷？")) return;

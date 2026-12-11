@@ -489,6 +489,26 @@ test("imports target only personal collections", async () => {
   assert.equal(writes[0].ref, "users/test/symbols/US:TEST");
 });
 
+test("re-import may correct a bond stored at per-100 price, but other changes still conflict", async () => {
+  const bond = { broker: "schwab", symbol: "000000AA0", market: "US", currency: "USD", side: "buy", quantity: 1000, fee: 0, tax: 0,
+    tradeDate: "2023-05-01T00:00:00Z", externalId: "x" };
+  const run = async (stored, next) => {
+    const writes = [];
+    const c = vm.createContext({
+      Date, session: { uid: "test" }, symbolKey: (m, s) => m + ":" + s,
+      myDoc: (name, id) => "users/test/" + name + "/" + id,
+      getDoc: async () => ({ exists: () => true, data: () => stored }),
+      commitInBatches: async list => writes.push(...list),
+    });
+    vm.runInContext(section("async function importSchwab(", "/* ---------- charts"), c);
+    await c.importSchwab({ unclassified: [], trades: [next], dividends: [], options: [], names: {}, range: {} });
+    return writes.length;
+  };
+  assert.equal(await run({ ...bond, price: 100 }, { ...bond, price: 1, priceBasis: "per-1-par" }), 1);
+  await assert.rejects(run({ ...bond, price: 100 }, { ...bond, price: 1 }), /ID 衝突/);
+  await assert.rejects(run({ ...bond, price: 100, quantity: 999 }, { ...bond, price: 1, priceBasis: "per-1-par" }), /ID 衝突/);
+});
+
 test("delete uses actual ledger shape and never expands symbol scope", async () => {
   const refs = [];
   const c = vm.createContext({

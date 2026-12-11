@@ -29,6 +29,14 @@ def fetch_benchmarks():
 ACTIVITY_FIELDS = {"currency", "market", "tradeDate", "payDate", "sellDate", "date", "status"}
 
 
+def unresolved_import(run):
+    """匯入可能只寫了一部分時，不產生快照。前置檢查（audit）之前就中斷的，一筆都沒寫入，不算。"""
+    status = (run or {}).get("status")
+    if status == "interrupted" and not run.get("audit"):
+        return False
+    return status in {"running", "interrupted", "undoing", "undo_partial"}
+
+
 def schwab_cash(doc):
     """嘉信持股檔只取現金與時間給快照用；持股明細不送進估值程式。"""
     if not doc or doc.get("cash") is None:
@@ -45,8 +53,7 @@ def main():
     count = 0
     for root in all_user_roots(db):
         # Do not save a known partially-imported or partially-undone portfolio.
-        if any(d.to_dict().get("status") in {"running", "interrupted", "undoing", "undo_partial"}
-               for d in root.collection("importRuns").stream()):
+        if any(unresolved_import(d.to_dict()) for d in root.collection("importRuns").stream()):
             print("Snapshot skipped: unresolved import state (user details omitted)")
             continue
         payload = {name: [{**d.to_dict(), "id": d.id} for d in root.collection(name).stream()]
