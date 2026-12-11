@@ -114,12 +114,20 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
       // 多往前抓幾天，週末與假日沒有快照時才找得到「不晚於目標日」的那一份。
       const range = await db.latestUserDocs("assetSnapshots", days + 10, { from: shiftDate(target, -7), to: latest.date });
       for (const s of range) s.date ??= s.id;
-      const older = snapshotOnOrBefore(range, target);
-      if (!older) return fail(`${target} 以前沒有可比較的快照`);
+      // 快照還沒累積滿 N 天時，退而用現有最早的一份，並在結果標明實際間隔。
+      const earlier = range.filter((x) => x.date < latest.date).sort((a, b) => (a.date < b.date ? -1 : 1));
+      const older = snapshotOnOrBefore(range, target) || earlier[0];
+      if (!older) {
+        return fail(`目前只有 ${latest.date} 一份資產快照，還沒有可比較的歷史。快照每個交易日自動累積，約一週後就能比較週變化。`);
+      }
+      const gapDays = Math.round((Date.parse(latest.date) - Date.parse(older.date)) / 86400000);
       const keys = [...new Set([...(older.holdings || []), ...(latest.holdings || [])].map((h) => symbolKey(h.market, h.symbol)))];
       const names = await db.symbolNames(keys);
       return json({
         ...compareSnapshots(older, latest, names),
+        requestedDays: days,
+        actualGapDays: gapDays,
+        ...(gapDays < days ? { warning: `快照只累積到 ${older.date}，實際只比較了 ${gapDays} 天，不是完整的 ${days} 天。` } : {}),
         history: historyRows(range.filter((s) => s.date >= older.date)),
       });
     }),

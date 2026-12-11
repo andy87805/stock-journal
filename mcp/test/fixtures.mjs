@@ -46,11 +46,12 @@ export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID } = {}) {
     if (url.startsWith("https://securetoken.googleapis.com/")) return json({ id_token: "id-token", user_id: uid, refresh_token: "r" });
     if (url.endsWith(":runQuery")) {
       const q = JSON.parse(init.body).structuredQuery;
+      if (q.orderBy?.some((o) => o.direction === "DESCENDING")) return json([{ error: { message: "The query requires an index." } }], 400);
       const bound = (op) => q.where && [q.where, ...(q.where.compositeFilter?.filters || [])]
         .find((f) => f.fieldFilter?.op === op)?.fieldFilter.value.referenceValue.split("/").pop();
       const from = bound("GREATER_THAN_OR_EQUAL"), to = bound("LESS_THAN_OR_EQUAL");
       const rows = snapshots.filter((s) => (!from || s.date >= from) && (!to || s.date <= to))
-        .sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, q.limit);
+        .sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, q.limit ?? Infinity);
       return json(rows.map((s) => ({ document: { name: docName(`users/${uid}/assetSnapshots/${s.date}`), fields: encFields(s) } })));
     }
     if (url.endsWith(":batchGet")) {

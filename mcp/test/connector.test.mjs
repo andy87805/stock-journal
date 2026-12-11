@@ -126,3 +126,36 @@ test("a refresh token that resolves to another uid is rejected", async () => {
   assert.equal(out.result.isError, true);
   assert.match(out.result.content[0].text, /身分與授權不符/);
 });
+
+test("native-style fetch is never invoked as a method of the reader", async () => {
+  const fake = fakeGoogle();
+  // 模擬 Workers 的 fetch：this 不是 undefined/globalThis 就丟 Illegal invocation。
+  const strictFetch = function (...args) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+    return fake.fetchImpl(...args);
+  };
+  const server = buildServer({ props: { uid: UID, firebaseRefreshToken: "rt" }, origin: "https://x", fetchImpl: strictFetch });
+  const out = await rpc(server, "tools/call", { name: "get_holdings", arguments: {} });
+  assert.notEqual(out.result.isError, true, out.result.content?.[0]?.text);
+});
+
+test("US ETFs are recognised by name and fractional shares are rounded", () => {
+  const s = snapshot("2026-12-10", [H("SMH", "US", "USD", "schwab", 12, 100, 120), H("O", "US", "USD", "schwab", 0.04379999999999029, 2, 2), H("SUSA", "US", "USD", "schwab", 1, 1, 1)]);
+  const rows = buildHoldings(s, { "US:SMH": "Vaneck Semiconductor ETF", "US:SUSA": "Ishares Esg Opt Msci Usaetf", "US:O": "Realty Income Corp REIT" });
+  assert.equal(rows.find((r) => r.symbol === "SUSA").assetClass, "ETF");
+  assert.equal(rows.find((r) => r.symbol === "SMH").assetClass, "ETF");
+  assert.equal(rows.find((r) => r.symbol === "O").assetClass, "個股");
+  assert.equal(rows.find((r) => r.symbol === "O").shares, 0.0438);
+});
+
+test("allocation changes fall back to the earliest snapshot and say so", async () => {
+  const fake = fakeGoogle({ snapshots: [latest, snapshot("2026-12-08", latest.holdings)] });
+  const out = await rpc(mkServer(fake), "tools/call", { name: "get_allocation_changes", arguments: { days: 7 } });
+  const data = JSON.parse(out.result.content[0].text);
+  assert.equal(data.from, "2026-12-08");
+  assert.equal(data.actualGapDays, 2);
+  assert.match(data.warning, /只比較了 2 天/);
+  const only = await rpc(mkServer(fakeGoogle({ snapshots: [latest] })), "tools/call", { name: "get_allocation_changes", arguments: {} });
+  assert.equal(only.result.isError, true);
+  assert.match(only.result.content[0].text, /只有 2026-12-10 一份/);
+});

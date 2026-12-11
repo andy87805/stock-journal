@@ -66,7 +66,8 @@ export class FirestoreReader {
     this.root = `projects/${projectId}/databases/(default)/documents`;
     this.idToken = idToken;
     this.uid = uid;
-    this.fetch = fetchImpl;
+    // 包成箭頭函式：Workers 的 fetch 若被當成 this.fetch() 呼叫會丟 Illegal invocation。
+    this.fetch = (...args) => fetchImpl(...args);
   }
 
   async #call(url, init = {}) {
@@ -96,17 +97,29 @@ export class FirestoreReader {
     return body ? { id: docId(body.name), ...decodeFields(body.fields) } : null;
   }
 
-  // assetSnapshots 的 document ID 是 YYYY-MM-DD，照 ID 倒序就是由新到舊。
+  // assetSnapshots 的 document ID 是 YYYY-MM-DD（台灣日期），照 ID 排序就是照日期。
+  // 只用「ID 正序 + ID 範圍」查詢：這是 Firestore 內建索引就支援的，倒序則要另外建索引。
+  // 所以先限定日期範圍、全部讀回，再在這裡取最新的 limit 份。
   async latestUserDocs(collection, limit, { from, to } = {}) {
-    const where = [];
+    const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+    const end = to || today;
+    const back = (days) => new Date(Date.parse(end + "T00:00:00Z") - days * 86400000).toISOString().slice(0, 10);
+    // 沒指定起點時先看最近 45 天（每日一份，最多約 46 份）；完全沒有才放寬到 400 天。
+    const windows = from ? [from] : [back(Math.max(45, limit + 14)), back(400)];
+    for (const start of windows) {
+      const docs = await this.#rangeAscending(collection, start, end);
+      if (docs.length || start === windows.at(-1)) return docs.reverse().slice(0, limit);
+    }
+    return [];
+  }
+
+  async #rangeAscending(collection, from, to) {
     const ref = (id) => ({ referenceValue: `${this.root}/users/${this.uid}/${collection}/${id}` });
-    if (from) where.push({ fieldFilter: { field: { fieldPath: "__name__" }, op: "GREATER_THAN_OR_EQUAL", value: ref(from) } });
-    if (to) where.push({ fieldFilter: { field: { fieldPath: "__name__" }, op: "LESS_THAN_OR_EQUAL", value: ref(to) } });
+    const bound = (op, id) => ({ fieldFilter: { field: { fieldPath: "__name__" }, op, value: ref(id) } });
     const structuredQuery = {
       from: [{ collectionId: collection }],
-      orderBy: [{ field: { fieldPath: "__name__" }, direction: "DESCENDING" }],
-      limit,
-      ...(where.length ? { where: where.length === 1 ? where[0] : { compositeFilter: { op: "AND", filters: where } } } : {}),
+      where: { compositeFilter: { op: "AND", filters: [bound("GREATER_THAN_OR_EQUAL", from), bound("LESS_THAN_OR_EQUAL", to)] } },
+      orderBy: [{ field: { fieldPath: "__name__" }, direction: "ASCENDING" }],
     };
     const rows = await this.#call(`${this.base}/${this.userPath()}:runQuery`, {
       method: "POST",

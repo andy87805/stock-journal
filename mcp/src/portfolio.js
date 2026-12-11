@@ -47,8 +47,9 @@ export function buildHoldings(snapshot, names = {}) {
       currency: first.currency,
       brokers: [...new Set(list.map((h) => h.broker).filter(Boolean))],
       sector: sectorOf(first.symbol),
-      assetClass: isEtf(first.symbol, first.market) ? "ETF" : "個股",
-      shares: sumOrNull(list.map((h) => num(h.shares))),
+      // App 的 isEtf 只認得少數美股 ETF；嘉信匯入的名稱多半帶 "ETF"，用來補判斷。
+      assetClass: isEtf(first.symbol, first.market) || /ETF\b/i.test(names[key] || "") ? "ETF" : "個股",
+      shares: round(sumOrNull(list.map((h) => num(h.shares))), 6),
       cost: round(cost),
       marketValue: round(marketValue),
       unrealizedPnl: round(pnl),
