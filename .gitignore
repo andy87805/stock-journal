@@ -26,3 +26,9 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# MCP 連接器（mcp/）的依賴與 wrangler 本機狀態
+mcp/node_modules/
+mcp/dist/
+mcp/.wrangler/
+mcp/.dev.vars*

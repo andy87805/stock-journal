@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { buildHoldings, exposureReport, compareSnapshots, snapshotOnOrBefore, toTwd } from "../src/portfolio.js";
+import { decodeFields, FirestoreReader } from "../src/firebase.js";
+import { buildServer } from "../src/tools.js";
+import { redirectAllowed, allowedUids } from "../src/policy.js";
+import { latest, weekAgo, snapshot, H, encFields, fakeGoogle, UID } from "./fixtures.mjs";
+
+test("Firestore REST values decode to plain JS", () => {
+  const src = { a: "x", n: 3, d: 1.5, b: true, z: null, arr: [1, "y"], m: { k: 2.25 } };
+  assert.deepEqual(decodeFields(encFields(src)), src);
+});
+
+test("holdings merge brokers per symbol and convert USD with snapshot fx", () => {
+  const rows = buildHoldings(latest, { "TW:2330": "台積電" });
+  const aapl = rows.find((r) => r.symbol === "AAPL");
+  assert.equal(aapl.shares, 60);
+  assert.deepEqual(aapl.brokers, ["schwab", "manual"]);
+  assert.equal(aapl.marketValue, 15000);
+  assert.equal(aapl.exposureTwd, 480000);
+  assert.equal(rows[0].symbol, "2330");
+  assert.equal(rows[0].name, "台積電");
+  assert.equal(rows.find((r) => r.symbol === "0050").assetClass, "ETF");
+  assert.equal(Math.round(rows.reduce((s, r) => s + r.weightPct, 0)), 100);
+});
+
+test("missing price falls back to cost but is flagged; unknown currency stays unvalued", () => {
+  const s = snapshot("2026-12-10", [H("2330", "TW", "TWD", "sinopac", 1, 100, null), H("X", "JP", "JPY", "manual", 1, 100, 120)]);
+  const r = exposureReport(s);
+  assert.deepEqual(r.costBasedPositions, ["2330"]);
+  assert.deepEqual(r.unvaluedPositions, ["X"]);
+  assert.equal(r.holdingsTotalTwd, 100);
+  assert.equal(toTwd(10, "USD", null), null);
+});
+
+test("exposure groups, concentration and overall allocation including cash", () => {
+  const r = exposureReport(latest);
+  assert.equal(r.holdingsTotalTwd, 1880000);
+  assert.deepEqual(r.byDimension.currency.map((g) => g.key), ["TWD", "USD"]);
+  assert.equal(r.byDimension.sector[0].key, "半導體");
+  assert.equal(r.concentration.positions, 3);
+  assert.equal(r.concentration.top1Pct, 53.19);
+  assert.equal(r.overallAllocation.totalTwd, 1880000 + 132000);
+  assert.ok(r.overallAllocation.rows.some((x) => x.key === "現金 USD" && x.valueTwd === 32000));
+});
+
+test("overall allocation is withheld when cash is unknown", () => {
+  assert.equal(exposureReport({ ...latest, cash: null }).overallAllocation, null);
+});
+
+test("week comparison labels new, added, closed positions", () => {
+  const c = compareSnapshots(weekAgo, latest);
+  const by = Object.fromEntries(c.changes.map((x) => [x.symbol, x.status]));
+  assert.deepEqual(by, { "2330": "加碼", "0050": "股數不變", AAPL: "新建倉", "2603": "已出清" });
+  assert.equal(snapshotOnOrBefore([latest, weekAgo], "2026-12-05").date, "2026-12-03");
+});
+
+test("reader refuses anything but reads", async () => {
+  const { fetchImpl } = fakeGoogle();
+  const db = new FirestoreReader({ projectId: "p", idToken: "t", uid: UID, fetchImpl });
+  assert.equal(db.userPath("assetSnapshots", "2026-12-10"), "users/user-1/assetSnapshots/2026-12-10");
+  // 私有方法無法從外部呼叫；確認公開 API 只有讀取方法
+  const methods = Object.getOwnPropertyNames(FirestoreReader.prototype);
+  assert.deepEqual(methods.sort(), ["constructor", "getUserDoc", "latestUserDocs", "symbolNames", "syncStatus", "userPath"].sort());
+});
+
+test("redirect allowlist and uid defaults", () => {
+  const env = { ALLOWED_REDIRECT_URIS: "https://claude.ai/api/mcp/auth_callback, https://claude.com/api/mcp/auth_callback" };
+  assert.ok(redirectAllowed(env, "https://claude.ai/api/mcp/auth_callback"));
+  assert.ok(!redirectAllowed(env, "https://evil.example/cb"));
+  assert.ok(!redirectAllowed({}, "https://claude.ai/api/mcp/auth_callback"));
+  assert.equal(allowedUids({}).length, 1);
+  assert.deepEqual(allowedUids({ ALLOWED_UIDS: "a, b" }), ["a", "b"]);
+});
+
+async function rpc(server, method, params, id = 1) {
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  const res = await transport.handleRequest(new Request("https://x/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+  }));
+  return res.json();
+}
+
+const mkServer = (fake, props = { uid: UID, firebaseRefreshToken: "rt" }) =>
+  buildServer({ props, origin: "https://x", now: () => new Date("2026-12-11T00:00:00Z"), fetchImpl: fake.fetchImpl });
+
+test("MCP lists three read-only tools", async () => {
+  const out = await rpc(mkServer(fakeGoogle()), "tools/list", {});
+  const tools = out.result.tools;
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["get_allocation_changes", "get_exposure", "get_holdings"]);
+  assert.ok(tools.every((t) => t.annotations.readOnlyHint === true && t.annotations.destructiveHint === false));
+});
+
+test("get_holdings returns latest snapshot with names and sync status, only reads", async () => {
+  const fake = fakeGoogle();
+  const out = await rpc(mkServer(fake), "tools/call", { name: "get_holdings", arguments: {} });
+  const data = JSON.parse(out.result.content[0].text);
+  assert.equal(data.date, "2026-12-10");
+  assert.equal(data.ageDays, 0.8);
+  assert.equal(data.holdings.find((h) => h.symbol === "0050").name, "元大台灣50");
+  assert.equal(data.syncStatus.sinopac.lastSuccess, true);
+  const firestore = fake.calls.filter((c) => c.url.includes("firestore"));
+  assert.ok(firestore.every((c) => c.method === "GET" || /:(runQuery|batchGet)$/.test(c.url)));
+  assert.ok(firestore.every((c) => !c.url.includes("/users/") || c.url.includes("/users/user-1")));
+});
+
+test("get_allocation_changes compares with the snapshot a week earlier", async () => {
+  const out = await rpc(mkServer(fakeGoogle()), "tools/call", { name: "get_allocation_changes", arguments: { days: 7 } });
+  const data = JSON.parse(out.result.content[0].text);
+  assert.equal(data.from, "2026-12-03");
+  assert.equal(data.to, "2026-12-10");
+  assert.equal(data.history.length, 2);
+});
+
+test("get_exposure on a missing date is a tool error, not a crash", async () => {
+  const out = await rpc(mkServer(fakeGoogle()), "tools/call", { name: "get_exposure", arguments: { date: "2020-01-01" } });
+  assert.equal(out.result.isError, true);
+});
+
+test("a refresh token that resolves to another uid is rejected", async () => {
+  const out = await rpc(mkServer(fakeGoogle({ uid: "someone-else" })), "tools/call", { name: "get_holdings", arguments: {} });
+  assert.equal(out.result.isError, true);
+  assert.match(out.result.content[0].text, /身分與授權不符/);
+});

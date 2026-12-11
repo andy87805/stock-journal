@@ -319,6 +319,7 @@ document ID = broker 名稱（`"sinopac"` / `"schwab"` / `"calendar"`）。
 
 - Python 端：Firebase Admin SDK + 服務帳戶（`FIREBASE_SERVICE_ACCOUNT`，接受 base64 或原始 JSON），完全繞過 Security Rules
 - PWA 端：Firebase Auth Email/Password，可自行註冊；擁有者或已驗證信箱且列於 allowlist 的帳號才能使用。個人集合位於 users/{uid}，僅本人可讀寫；市場行情為共用唯讀資料。
+- MCP 連接器（`mcp/`）：不用服務帳戶。OAuth 授權時以使用者本人的 Firebase refresh token 換 ID token 讀 Firestore，照樣受 Security Rules 限制；只讀 `assetSnapshots`、`syncMeta`、`symbols`，沒有寫入路徑。
 
 ## 2026-09-17 目前版本補充（優先於下方舊版快照說明）
 

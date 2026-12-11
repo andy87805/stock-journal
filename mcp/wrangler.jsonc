@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stock-journal-mcp",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  // OAuth 的 client、grant、token（皆為雜湊或加密後）存在這裡。
+  // 第一次 `npm run deploy` 時 wrangler 會自動建立這個 KV namespace 並寫回 id。
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "vars": {
+    // 只把授權交給這些 callback。Claude 的自訂連接器用的是這兩個。
+    "ALLOWED_REDIRECT_URIS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback",
+    // 可使用的 Firebase UID，逗號分隔。留空 = 只有 web/firebase-config.js 的 OWNER_UID。
+    "ALLOWED_UIDS": "",
+    // 對外網址（例：https://stock-journal-mcp.xxx.workers.dev）。留空 = 用請求的網域。
+    "PUBLIC_URL": ""
+  },
+  "observability": { "enabled": true }
+}

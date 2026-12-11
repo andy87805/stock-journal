@@ -20,6 +20,7 @@ Finnhub (行事曆)   ─┘                                                    
 - 設定手續：[SETUP.md](SETUP.md)
 - 同步腳本各自獨立、互不阻擋：`sync/shioaji_sync.py`、`sync/schwab_sync.py`、`sync/calendar_sync.py`，另外 `sync/send_reminders.py` 每天寄一封近期除權息/財報提醒信
 - **為什麼是 PWA 不是原生 iOS App**：免費 Apple ID 簽出來的 App 每 7 天就過期要重簽重裝，不能接受。PWA 加到主畫面沒有效期、不用 Mac、一樣免費
+- **Claude 唯讀連接器**：`mcp/` 是部署在 Cloudflare Workers 的 MCP 伺服器，Claude 透過 OAuth 以本人身分唯讀讀取資產快照（持股／曝險／週變化），設定見 [mcp/README.md](mcp/README.md)
 - Schwab 美股同步暫緩：Schwab 開發者帳號 2FA 只收美國門號，取得前 `schwab_sync.py` 會失敗，屬預期狀態
 
 ## 狀態

@@ -19,7 +19,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
     }
     const source = fs.readFileSync("web/app.js", "utf8");
-    await page.addScriptTag({ content: 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
+    await page.addScriptTag({ content: fs.readFileSync("web/sectors.mjs", "utf8").replace(/export /g, "") + 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
       source.slice(source.indexOf("const state ="), source.indexOf('window.addEventListener("hashchange"')) + `
       state.ready=true;state.cashflowsLoaded=true;state.snapshotsLoaded=true;
       document.getElementById('authGate').classList.add('hidden');

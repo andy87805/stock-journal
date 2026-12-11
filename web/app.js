@@ -35,6 +35,7 @@ import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
 import { exposureView } from "./exposure-view.mjs";
 import { pnlView } from "./pnl-view.mjs";
+import { SECTORS, isEtf } from "./sectors.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -91,57 +92,12 @@ const state = {
   ready: false,
 };
 
-// key 一律用字串：像 "0050" 這種前導零的代號寫成數字會被當成八進位字面值，
-// 在 module 的 strict mode 下會直接 SyntaxError。
-const SECTORS = {
-  "2330": "半導體",
-  "2303": "半導體",
-  "2454": "半導體",
-  "3711": "半導體",
-  "2317": "電子零組件",
-  "2382": "電腦及週邊",
-  "2412": "通信網路",
-  "2881": "金融保險",
-  "2882": "金融保險",
-  "2884": "金融保險",
-  "2891": "金融保險",
-  "0050": "ETF",
-  "0056": "ETF",
-  "00878": "ETF",
-  "006208": "ETF",
-  "1301": "塑膠",
-  "1303": "塑膠",
-  "2002": "鋼鐵",
-  "2603": "航運",
-  "2609": "航運",
-  "2615": "航運",
-  "1216": "食品",
-  "2207": "汽車",
-  AAPL: "Technology",
-  MSFT: "Technology",
-  NVDA: "Technology",
-  GOOGL: "Technology",
-  AMZN: "Consumer",
-  TSLA: "Consumer",
-  META: "Technology",
-  VOO: "ETF",
-  SPY: "ETF",
-  QQQ: "ETF",
-  VTI: "ETF",
-};
-
 const DAY_MS = 86400000;
 
 /* ---------- 代號圖示 ---------- */
 
 // 沒有免費可靠的台股 logo 來源；向第三方抓圖等於把持股清單洩漏給那個服務，
 // 而且離線就顯示不出來（本站是可離線使用的 PWA），所以圖示一律在本機依代號生成。
-const US_ETFS = new Set(["VOO", "SPY", "QQQ", "VTI"]);
-
-// 台股 ETF 代號都以 00 開頭（0050、00878、006208…），SECTORS 沒收錄的代號也適用
-const isEtf = (symbol, market) =>
-  market === "TW" ? /^00/.test(symbol) : US_ETFS.has(symbol) || SECTORS[symbol] === "ETF";
-
 // 顯示名稱：介面上只有 2330 這種代號很難認，改成「台積電 2330」。
 // 台股名稱由 sync/symbols_sync.py 從 TWSE 開放資料寫進 symbols；
 // 美股名稱是嘉信匯出檔匯入時從 Description 一併寫入的。查不到就只顯示代號。
