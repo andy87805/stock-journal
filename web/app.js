@@ -1841,6 +1841,10 @@ function viewDashboard() {
   const manualDividends = state.dividends.filter(inMarket);
   const brokerDividendCount = brokerDividends.length;
   const dividendTotal = sumByCurrency([...manualDividends, ...brokerDividends], (d) => d.amount);
+  // 永豐的已實現損益與未實現損益都已經含持有期間配息（SCHEMA.md「pnl 已含配息」），
+  // 配息卡片只是另外列出，不能再跟損益相加。
+  const dividendsInPnl = sumByCurrency(brokerDividends, (d) => d.amount);
+  const hasSinopacRealized = lots.some((l) => l.source === "sinopac");
 
   // 只看單一市場時整頁就是同一種幣別，直接用原幣顯示；只有「全部」才需要換算成台幣。
   const maps = [cost, unreal, value, valuedCost, realizedAll, realizedYear, dividendTotal];
@@ -1881,15 +1885,15 @@ function viewDashboard() {
       missingQuotes ? `${missingQuotes} 檔沒有現價，未計入` : "已全部估值",
       tileClass(unreal)
     ),
-    statTile(`${thisYear} 已實現`, tileValue(realizedYear), null, tileClass(realizedYear)),
-    statTile("累計已實現", tileValue(realizedAll), `${lots.length} 筆平倉`, tileClass(realizedAll)),
+    statTile(`${thisYear} 已實現`, tileValue(realizedYear), hasSinopacRealized ? "台股已含持有期間配息" : null, tileClass(realizedYear)),
+    statTile("累計已實現", tileValue(realizedAll), `${lots.length} 筆平倉` + (hasSinopacRealized ? " · 台股已含配息" : ""), tileClass(realizedAll)),
     // 永豐配息沒有發放日期，無法歸到某一年，所以這裡用累計而不是年度，
     // 否則明明有幾十萬配息卻顯示「今年 NT$0」，會讓人以為資料沒同步到。
     statTile(
       "累計配息",
       tileValue(dividendTotal),
       brokerDividendCount
-        ? `永豐 ${brokerDividendCount} 檔（無日期）· 手動 ${manualDividends.length} 筆`
+        ? `永豐 ${brokerDividendCount} 檔（無日期，${tileValue(dividendsInPnl)} 已含在損益裡，勿重複相加）· 手動 ${manualDividends.length} 筆`
         : `${manualDividends.length} 筆紀錄`
     ),
   ]);
@@ -2952,7 +2956,7 @@ function viewDividends() {
     el("div", { class: "stat-grid" }, [
       statTile("手動紀錄股利", fmtMultiLines(total), `${dividends.length} 筆`),
       brokerTotals.length
-        ? statTile("永豐累計配息", fmtMultiLines(brokerTotal), `${brokerTotals.length} 檔 · 無發放日期`)
+        ? statTile("永豐累計配息", fmtMultiLines(brokerTotal), `${brokerTotals.length} 檔 · 無發放日期 · 已含在永豐損益裡`)
         : null,
     ].filter(Boolean))
   );
