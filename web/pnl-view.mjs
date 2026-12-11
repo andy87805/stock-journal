@@ -85,6 +85,7 @@ export function pnlView(points, { currency, formatMoney, formatNumber }) {
     dot.setAttribute("cx", c.x); dot.setAttribute("cy", c.y);
     dot.classList.toggle("pnl-dot-negative", geometry.values[selected] < 0);
     slider.value = String(selected);
+    slider.style.setProperty("--v", (points.length > 1 ? (selected / (points.length - 1)) * 100 : 100) + "%");
     slider.setAttribute("aria-valuetext", (p.key || p.label) + "，單期 " + money(p.period) + "，累計 " + money(p.value));
     if (announce) live.textContent = slider.getAttribute("aria-valuetext");
   };

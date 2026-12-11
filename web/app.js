@@ -1833,19 +1833,96 @@ const subLine = (parts, cls = "row-sub mono") => {
   return node;
 };
 
+// 分段切換的膠囊要從上一次的位置滑過去；每次重繪都會重建節點，所以用選項組合記住上一次選了哪個
+const segMemory = new Map();
 const segmented = (options, current, onChange) => {
-  const wrap = el("div", { class: "seg" });
+  const wrap = el("div", { class: "seg has-pill" });
+  const pill = el("i", { class: "seg-pill", "aria-hidden": "true" });
+  wrap.appendChild(pill);
+  const key = options.map(([v]) => v).join("|");
+  const prev = segMemory.get(key);
+  segMemory.set(key, current);
+  const buttons = [];
   for (const [value, label] of options) {
-    wrap.appendChild(
-      el("button", {
-        class: value === current ? "active" : "",
-        text: label,
-        onclick: () => onChange(value),
-      })
-    );
+    const button = el("button", {
+      class: value === current ? "active" : "",
+      text: label,
+      "aria-pressed": String(value === current),
+      onclick: () => onChange(value),
+    });
+    buttons.push([value, button]);
+    wrap.appendChild(button);
   }
+  const place = (value, animate) => {
+    const target = buttons.find(([v]) => v === value)?.[1];
+    if (!target || !target.offsetWidth) return false;
+    if (!animate) pill.style.transition = "none";
+    pill.style.width = target.offsetWidth + "px";
+    pill.style.transform = `translateX(${target.offsetLeft}px)`;
+    if (!animate) { pill.offsetWidth; pill.style.transition = ""; }
+    return true;
+  };
+  // 節點掛上畫面後才量得到寬度：先放在上一次的位置，下一格再滑到目前選項
+  requestAnimationFrame(() => {
+    if (!place(prev ?? current, false)) { wrap.classList.remove("has-pill"); return; }
+    if (prev !== undefined && prev !== current) requestAnimationFrame(() => place(current, true));
+  });
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => place(current, false)).observe(wrap);
   return wrap;
 };
+
+/* ---------- 滾動數字 ---------- */
+
+// 數值改變時每一位數字捲到新值，動畫結束後換回純文字：讀屏、複製與搜尋都只看到真正的數字
+const ROLL_MS = 1100;
+function rollText(node, from, to) {
+  const isD = (c) => c >= "0" && c <= "9";
+  if (!node || from === to || !/\d/.test(to) || from.length !== to.length) return;
+  if ([...to].some((c, i) => isD(c) !== isD(from[i]))) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const roll = el("span", { class: "roll", "aria-hidden": "true" });
+  [...to].forEach((c, i) => {
+    if (!isD(c)) { roll.appendChild(el("span", { text: c })); return; }
+    const stack = el("span", { class: "st", style: `transform:translateY(${-from[i] * 10}%);transition-delay:${(to.length - 1 - i) * 45}ms` },
+      Array.from({ length: 10 }, (_, d) => el("i", { text: String(d) })));
+    roll.appendChild(el("span", { class: "dg" }, [stack]));
+  });
+  node.replaceChildren(el("span", { class: "roll-sr", text: to }), roll);
+  roll.offsetWidth;
+  [...to].forEach((c, i) => { if (isD(c)) roll.children[i].firstChild.style.transform = `translateY(${-c * 10}%)`; });
+  setTimeout(() => { if (node.isConnected && node.contains(roll)) node.textContent = to; }, ROLL_MS);
+}
+
+const rollMemory = new Map();
+function enhanceView(view, route, routeChanged) {
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (routeChanged && !reduce) {
+    [...view.querySelectorAll(".stat, .box, .flash")].forEach((n, i) => n.style.setProperty("--i", i));
+    view.classList.remove("view-enter");
+    view.offsetWidth;
+    view.classList.add("view-enter");
+    setTimeout(() => view.classList.remove("view-enter"), 1400);
+  }
+  for (const stat of view.querySelectorAll(".stat")) {
+    const label = stat.querySelector(".label")?.textContent;
+    const lines = stat.querySelectorAll(".value > div");
+    lines.forEach((line, i) => {
+      const key = `${route}|${label}|${i}`;
+      const to = line.textContent;
+      const from = rollMemory.get(key);
+      rollMemory.set(key, to);
+      if (!routeChanged && from !== undefined) rollText(line, from, to);
+    });
+  }
+}
+
+// 送出按鈕的三段狀態：原文字 → 轉圈「處理中」 → 打勾「完成」
+function buttonState(button, stateName, text) {
+  if (!button) return;
+  button.classList.remove("is-busy", "is-done");
+  if (stateName === "busy") { button.dataset.busy = text || "處理中"; button.classList.add("is-busy"); }
+  if (stateName === "done") { button.dataset.done = text || "完成"; button.classList.add("is-done"); }
+}
 
 /* ---------- 市場鏡片 ---------- */
 
@@ -2605,6 +2682,7 @@ function renderPositionsPreview(panel, positions, filename) {
 
   const confirmBtn = el("button", { class: "btn btn-primary", text: "儲存持股檔", onclick: async () => {
     confirmBtn.disabled = true;
+    buttonState(confirmBtn, "busy", "儲存中");
     const uid = session.uid;
     try {
       if (!uid) throw new Error("尚未登入。");
@@ -2622,9 +2700,11 @@ function renderPositionsPreview(panel, positions, filename) {
       }
       notes.push("下一步：到嘉信「History」匯出最新的交易紀錄 JSON 再匯入一次。若要讓美元現金自動使用持股檔，到「現金流」頁勾選。");
       status.textContent = notes.join("");
-      confirmBtn.remove();
+      buttonState(confirmBtn, "done", "已儲存");
+      setTimeout(() => confirmBtn.remove(), 1600);
     } catch (err) {
       status.textContent = `儲存失敗：${err.message}`;
+      buttonState(confirmBtn, null);
       confirmBtn.disabled = false;
     }
   } });
@@ -2787,12 +2867,20 @@ function renderImportPreview(panel, parsed, filename) {
   ));
 
   const status = el("div", { class: "row-sub", style: "margin-top:10px" });
+  const bar = el("div", { class: "progress hidden", role: "progressbar", "aria-label": "匯入進度", "aria-valuemin": "0", "aria-valuemax": "100" }, [el("i")]);
+  const setBar = (pct) => {
+    bar.classList.remove("hidden");
+    bar.firstChild.style.width = pct + "%";
+    bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+  };
 
   const confirmBtn = el("button", {
     class: "btn btn-primary",
     text: "確認匯入",
     onclick: async () => {
       confirmBtn.disabled = true;
+      buttonState(confirmBtn, "busy", "寫入中");
+      setBar(3);
       try {
         const n = await withImportLock(async () => {
           const uid = session.uid;
@@ -2805,6 +2893,7 @@ function renderImportPreview(panel, parsed, filename) {
             update: data => { check(); return updateDoc(ref, data); },
             run: (progress, audit) => importSchwab(parsed, async (done, total) => {
               status.textContent = `寫入中… ${done} / ${total}`;
+              setBar(total ? Math.max(3, (done / total) * 100) : 100);
               await progress(done, total);
             }, audit, (writes, progress) => writeJournaledImport(ref, uid, writes, progress)),
           });
@@ -2818,9 +2907,14 @@ function renderImportPreview(panel, parsed, filename) {
           await saveSpinoffCash(parsed.spinoffCash);
           status.textContent += "CMCSA → VSNT 分拆已自動確認。";
         }
-        confirmBtn.remove();
+        setBar(100);
+        bar.classList.add("done");
+        buttonState(confirmBtn, "done", "已匯入");
+        setTimeout(() => confirmBtn.remove(), 1600);
       } catch (err) {
         status.textContent = `寫入失敗：${err.message}`;
+        bar.classList.add("hidden");
+        buttonState(confirmBtn, null);
         confirmBtn.disabled = false;
       }
     },
@@ -2877,7 +2971,7 @@ function renderImportPreview(panel, parsed, filename) {
     confirmBtn,
     el("button", { class: "btn", text: "取消", onclick: () => panel.classList.add("hidden") }),
   ]));
-  children.push(status);
+  children.push(bar, status);
 
   panel.replaceChildren(...children);
 }
@@ -4418,10 +4512,7 @@ function render() {
     const routeChanged = view.dataset.route !== route;
     view.replaceChildren(ROUTES[route]());
     view.dataset.route = route;
-    if (routeChanged && !window.matchMedia("(prefers-reduced-motion: reduce)").matches && view.animate) {
-      view.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
-        { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" });
-    }
+    enhanceView(view, route, routeChanged);
     const age = syncAgeDays();
     if (age !== null && age > SYNC_STALE_DAYS) {
       view.prepend(el("div", { class: "flash flash-danger", role: "alert", text:
@@ -4609,6 +4700,7 @@ function initAuth() {
     ev.preventDefault();
     errorBox.classList.add("hidden");
     submitBtn.disabled = true;
+    buttonState(submitBtn, "busy", mode === "signup" ? "註冊中" : "登入中");
     const email = document.getElementById("authEmail").value.trim();
     const password = document.getElementById("authPassword").value;
     try {
@@ -4621,6 +4713,7 @@ function initAuth() {
       errorBox.textContent = AUTH_ERRORS[err.code] || `${mode === "signup" ? "註冊" : "登入"}失敗：${err.code || err.message}`;
       errorBox.classList.remove("hidden");
     }
+    buttonState(submitBtn, null);
     submitBtn.disabled = false;
   });
 

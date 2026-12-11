@@ -941,3 +941,120 @@ main { max-width: 1080px; padding-top: 24px; }
 .position-diff { padding: 10px 0; border-bottom: 1px solid var(--border, rgba(127,127,127,.2)); }
 .position-diff:last-child { border-bottom: 0; }
 .position-diff-numbers { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }
+
+/* ===== 元件層：沿用上面的 Primer 配色與深淺主題，只換控制項的形狀與動態 =====
+   彈簧曲線讓切換、開關、按鈕有一點回彈；減少動態時全部改成直接切換。 */
+:root {
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  --bounce: cubic-bezier(.3, 1.35, .5, 1);
+  --smooth: cubic-bezier(.22, 1, .36, 1);
+  --soft: color-mix(in srgb, var(--fg) 6%, transparent);
+  --line: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root { --spring: linear(0, .009, .035 2.1%, .141 4.4%, .723 12.9%, .938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, .991, .977 51%, .974 53.8%, .975 57.1%, .997 69.8%, 1.003 76.9%, 1.004 83.8%, 1); }
+}
+
+/* 分段切換：灰底軌道 + 會滑過去的白色膠囊 */
+.seg { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  border: 0; border-radius: 12px; padding: 3px; background: var(--soft); overflow: visible; isolation: isolate; }
+.seg button { position: relative; z-index: 1; background: transparent; border: 0; border-right: 0;
+  border-radius: 9px; padding: 6px 12px; font-weight: 600; color: var(--fg-muted); transition: color .3s; white-space: nowrap; }
+.seg button.active { background: transparent; color: var(--fg); font-weight: 600; }
+.seg-pill { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 9px;
+  background: var(--canvas); box-shadow: 0 1px 3px rgba(0, 0, 0, .14), 0 0 0 1px var(--line);
+  transition: transform .7s var(--spring), width .45s var(--smooth); pointer-events: none; }
+:root[data-theme="dark"] .seg-pill { background: var(--btn-hover); }
+.seg:not(.has-pill) button.active { background: var(--canvas); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+
+/* 勾選框改成開關；仍是原生 checkbox，鍵盤與讀屏行為不變 */
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; position: relative; flex: 0 0 44px;
+  width: 44px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 13px; cursor: pointer;
+  background: color-mix(in srgb, var(--fg) 18%, transparent); transition: background .35s; vertical-align: middle; }
+input[type="checkbox"]::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+  border-radius: 10px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .6s var(--spring), width .25s; }
+input[type="checkbox"]:active::after { width: 25px; }
+input[type="checkbox"]:checked { background: var(--btn-primary); }
+input[type="checkbox"]:checked::after { transform: translateX(18px); }
+input[type="checkbox"]:checked:active::after { transform: translateX(13px); }
+input[type="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
+input[type="checkbox"]:focus { box-shadow: none; }
+.check-field input { width: 44px; height: 26px; flex: 0 0 44px; margin-top: 0; }
+.check-field { align-items: center; }
+
+/* 輸入框、下拉：圓角加大，下拉換成同色系的箭頭 */
+input:not([type="checkbox"]):not([type="range"]):not([type="file"]), select, textarea { border-radius: 10px; padding: 8px 12px;
+  transition: border-color .25s, box-shadow .25s, background .25s; }
+select { appearance: none; -webkit-appearance: none; padding-right: 34px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23818b98' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 11px center; background-size: 15px; }
+input[type="file"] { padding: 6px; border-radius: 10px; }
+input[type="file"]::file-selector-button { font: inherit; font-weight: 600; margin-right: 10px; padding: 6px 12px;
+  border: 0; border-radius: 8px; background: var(--soft); color: var(--fg); cursor: pointer; }
+
+/* 按鈕：圓角、按下回彈；送出按鈕有「傳送中 → 已完成」兩個狀態 */
+.btn { border-radius: 10px; padding: 6px 14px; font-weight: 600;
+  transition: background-color .2s, border-color .2s, color .2s, box-shadow .2s, transform .45s var(--spring); }
+.btn-sm { border-radius: 8px; padding: 4px 10px; }
+.btn:active:not(:disabled) { transform: scale(.94); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn.is-busy, .btn.is-done { position: relative; color: transparent !important; pointer-events: none; opacity: 1; }
+.btn.is-busy::after, .btn.is-done::after { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  gap: 8px; color: #fff; animation: btn-state-in .5s var(--spring) both; }
+.btn.is-busy::after { content: attr(data-busy); inset: auto; left: 50%; top: 50%; translate: -50% -50%; white-space: nowrap;
+  padding-left: 24px; background: no-repeat left center / 16px 16px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%23ffffff40' stroke-width='3'/%3E%3Cpath d='M12 3a9 9 0 0 1 9 9' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'%3E%3CanimateTransform attributeName='transform' type='rotate' from='0 12 12' to='360 12 12' dur='.7s' repeatCount='indefinite'/%3E%3C/path%3E%3C/svg%3E"); }
+.btn.is-done { background: var(--btn-primary); border-color: transparent; animation: btn-hop .6s var(--spring); }
+.btn.is-done::after { content: "✓ " attr(data-done); font-weight: 700; }
+.btn:not(.btn-primary).is-busy::after { color: var(--fg); }
+@keyframes btn-state-in { from { opacity: 0; transform: translateY(60%); } }
+@keyframes btn-hop { 35% { transform: scale(1.045); } }
+
+/* 進度條：匯入寫入時用，完成轉綠 */
+.progress { height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; margin: 10px 0 4px; }
+.progress > i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--accent);
+  transition: width .7s var(--bounce), background .35s; }
+.progress.done > i { background: var(--btn-primary); }
+
+/* 滾動數字：數值改變時每一位往上或往下捲到新數字 */
+.roll { display: inline-flex; line-height: 1.15; font-variant-numeric: tabular-nums; vertical-align: top; }
+.roll .dg { height: 1.15em; overflow: hidden; display: inline-block; }
+.roll .st { display: flex; flex-direction: column; transition: transform .85s var(--bounce); }
+.roll .st i { height: 1.15em; line-height: 1.15; font-style: normal; display: block; }
+.roll-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 卡片進場：切換分頁時由上而下依序彈入，資料更新造成的重繪不會重播 */
+.view-enter .stat, .view-enter .box, .view-enter .flash { animation: card-rise .8s var(--bounce) both;
+  animation-delay: calc(min(var(--i, 0), 12) * 40ms); }
+@keyframes card-rise { from { opacity: 0; transform: translateY(18px) scale(.97); } }
+.flash { border-left: 4px solid var(--attention); }
+.flash-danger { border-left-color: var(--danger); }
+.flash.is-new { animation: card-rise .7s var(--bounce) both; }
+
+/* 分頁列：選中的分頁有一顆膠囊，切換時有回彈 */
+.tabnav a { border-radius: 10px; transition: background-color .25s, color .25s, transform .45s var(--spring); }
+.tabnav a:active { transform: scale(.92); }
+
+/* 拖曳滑桿：灰軌 + 實心填色 + 帶綠點的白色把手 */
+input.pnl-slider { -webkit-appearance: none; appearance: none; height: 32px; background: transparent; --v: 100%; }
+input.pnl-slider::-webkit-slider-runnable-track { height: 8px; border-radius: 4px;
+  background: linear-gradient(var(--fg), var(--fg)) 0 0 / var(--v) 100% no-repeat, var(--soft); }
+input.pnl-slider::-moz-range-track { height: 8px; border-radius: 4px; background: var(--soft); }
+input.pnl-slider::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--fg); }
+input.pnl-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%;
+  border: 0; box-shadow: 0 2px 8px rgba(0, 0, 0, .3), 0 0 0 1px var(--line);
+  background: radial-gradient(circle, var(--btn-primary) 0 4px, #fff 4.5px); transition: transform .4s var(--spring); }
+input.pnl-slider::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; border: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .3); background: radial-gradient(circle, var(--btn-primary) 0 4px, #fff 4.5px); }
+input.pnl-slider:active::-webkit-slider-thumb { transform: scale(1.22); }
+
+/* 分頁器：上一頁 / 下一頁變成圓鈕 */
+.pager .btn { border-radius: 99px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .seg-pill, .seg button, input[type="checkbox"], input[type="checkbox"]::after, .btn, .progress > i,
+  .roll .st, .tabnav a, input.pnl-slider::-webkit-slider-thumb { transition: none; }
+  .view-enter .stat, .view-enter .box, .view-enter .flash, .flash.is-new, .btn.is-done, .btn.is-busy::after, .btn.is-done::after { animation: none; }
+  .btn:active:not(:disabled), .tabnav a:active { transform: none; }
+}
+label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; margin: 8px 0; cursor: pointer; }
