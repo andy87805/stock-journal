@@ -36,7 +36,7 @@ export const weekAgo = snapshot("2026-12-03", [
 ]);
 
 // 假的 Firebase + Firestore REST，記錄每個請求，順便確認連接器沒發出任何寫入。
-export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID, importRuns = [
+export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID, targets = null, importRuns = [
   { source: "schwab-json", status: "completed", startedAt: "2026-11-20T01:00:00Z", endedAt: "2026-11-20T01:01:00Z" },
   { source: "schwab-json", status: "interrupted", startedAt: "2026-12-09T01:00:00Z" },
 ] } = {}) {
@@ -74,6 +74,7 @@ export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID, importRun
       const s = snapshots.find((x) => x.date === decodeURIComponent(m[2]));
       return s ? json({ name: docName(`users/${uid}/assetSnapshots/${s.date}`), fields: encFields(s) }) : json({}, 404);
     }
+    if (m && m[1] === "settings" && m[2] === "targets" && targets) return json({ name: docName("x/targets"), fields: encFields(targets) });
     if (m && m[1] === "syncMeta" && m[2] === "sinopac") return json({ name: docName("x/sinopac"), fields: encFields({ lastSyncAt: "2026-12-10T05:40:00Z", lastSuccess: true }) });
     return json({ error: { message: "not found" } }, 404);
   };

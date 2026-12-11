@@ -85,14 +85,16 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
       title: "取得曝險分析",
       description:
         "依個股、產業、幣別、市場、資產類別（個股/ETF）分組的曝險比重（新台幣計），集中度指標（前 1/3/5 大占比、HHI、有效持股數），" +
-        "以及含現金與選擇權的整體配置。用於評估配置是否過度集中、幣別與產業是否失衡。",
+        "含現金與選擇權的整體配置、槓桿 ETF 換算回標的的名目曝險（leveragedExposure），以及使用者設定的配置目標與偏離（targets）。" +
+        "用於評估配置是否過度集中、幣別與產業是否失衡；有 targets 時以它為建議基準。",
       inputSchema: { date: DATE.optional().describe("快照日期；省略則取最新一份") },
       annotations: { ...READ_ONLY, title: "取得曝險分析" },
     },
     guard(async ({ date }) => {
-      const { snap, names } = await loadSnapshot(date);
+      const { db, snap, names } = await loadSnapshot(date);
       if (!snap) return fail(date ? `${date} 沒有資產快照` : NO_SNAPSHOT);
-      return json(exposureReport(snap, names, now()));
+      const targets = await db.getUserDoc("settings", "targets").catch(() => null);
+      return json(exposureReport(snap, names, now(), { targets }));
     }),
   );
 

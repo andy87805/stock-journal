@@ -196,3 +196,15 @@ test("symbolNames also returns shared sectors without changing the name map", as
   assert.deepEqual({ ...names }, { "TW:2330": "台積電", "TW:0050": "元大台灣50" });
   assert.deepEqual(names.sectors, { "TW:2330": "半導體" });
 });
+
+test("get_exposure returns leveraged look-through and target deviations", async () => {
+  const lev = snapshot("2026-12-10", [H("TSLA", "US", "USD", "schwab", 10, 2000, 3000), H("TSLL", "US", "USD", "schwab", 100, 1500, 1000), H("0050", "TW", "TWD", "sinopac", 1000, 50000, 64000)]);
+  const fake = fakeGoogle({ snapshots: [lev], targets: { currency: { TWD: 60, USD: 40 }, assetClass: null, maxSymbolPct: null, tolerancePct: 5, updatedAt: "2026-12-01T00:00:00Z" } });
+  const out = await rpc(mkServer(fake), "tools/call", { name: "get_exposure", arguments: {} });
+  const data = JSON.parse(out.result.content[0].text);
+  // TSLA 3000×32=96000，TSLL 1000×32=32000 → ×2 = 64000；持股合計 192000
+  assert.deepEqual(data.leveragedExposure.map((g) => [g.underlying, g.directTwd, g.viaLeveragedTwd, g.effectivePct]), [["TSLA", 96000, 64000, 83.33]]);
+  assert.deepEqual(data.targets.deviations.map((d) => [d.key, d.actualPct, d.status]), [["TWD", 33.33, "under"], ["USD", 66.67, "over"]]);
+  const none = JSON.parse((await rpc(mkServer(fakeGoogle()), "tools/call", { name: "get_exposure", arguments: {} })).result.content[0].text);
+  assert.equal(none.targets, null);
+});

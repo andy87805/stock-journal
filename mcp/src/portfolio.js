@@ -3,6 +3,7 @@
 // 不重算成本或損益，避免連接器跟 App 顯示的數字對不起來。
 import { isEtf, resolveSector } from "../../web/sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "../../web/symbol-aliases.mjs";
+import { leveragedExposure, targetDeviations } from "../../web/allocation.mjs";
 
 const DAY_MS = 86400000;
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -145,7 +146,7 @@ function group(holdings, keyOf, total) {
     .sort((a, b) => b.valueTwd - a.valueTwd);
 }
 
-export function exposureReport(snapshot, names = {}, now = new Date()) {
+export function exposureReport(snapshot, names = {}, now = new Date(), { targets = null } = {}) {
   const holdings = buildHoldings(snapshot, names);
   const valued = holdings.filter((h) => h.exposureTwd !== null && h.exposureTwd > 0);
   const holdingsTotal = valued.reduce((s, h) => s + h.exposureTwd, 0);
@@ -170,9 +171,24 @@ export function exposureReport(snapshot, names = {}, now = new Date()) {
     };
   }
 
+  // 槓桿 ETF 換算後的標的曝險，與使用者在 App 設定的配置目標（分母同樣是持股市值）
+  const rows = valued.map((h) => ({ symbol: h.symbol, market: h.market, valueTwd: h.exposureTwd }));
+  const groups = { currency: {}, assetClass: {}, symbol: {} };
+  for (const h of valued) {
+    groups.currency[h.currency] = (groups.currency[h.currency] || 0) + h.exposureTwd;
+    groups.assetClass[h.assetClass] = (groups.assetClass[h.assetClass] || 0) + h.exposureTwd;
+    groups.symbol[symbolKey(h.market, h.symbol)] = h.exposureTwd;
+  }
+
   return {
     ...snapshotMeta(snapshot, now),
     holdingsTotalTwd: round(holdingsTotal),
+    leveragedExposure: leveragedExposure(rows, holdingsTotal),
+    targets: targets
+      ? { currency: targets.currency ?? null, assetClass: targets.assetClass ?? null, maxSymbolPct: targets.maxSymbolPct ?? null,
+          tolerancePct: targets.tolerancePct ?? 5, updatedAt: targets.updatedAt ?? null,
+          deviations: targetDeviations(targets, groups, holdingsTotal) }
+      : null,
     byDimension: Object.fromEntries(Object.entries(DIMENSIONS).map(([k, f]) => [k, group(holdings, f, holdingsTotal)])),
     concentration: {
       positions: valued.length,
@@ -187,7 +203,9 @@ export function exposureReport(snapshot, names = {}, now = new Date()) {
     unvaluedPositions: holdings.filter((h) => h.exposureTwd === null).map((h) => h.symbol),
     notes: [
       "byDimension 的比例以「持股」為分母（不含現金、選擇權）；overallAllocation 才含現金與選擇權，資料不足時為 null。",
-      "產業分類來自 App 內建對照表（web/sectors.mjs），沒收錄的代號歸在「未分類」。",
+      "產業分類：App 內建對照表優先，其次是同步腳本寫入的 TWSE 產業別／Finnhub 產業，都沒有歸在「未分類」。",
+      "leveragedExposure：槓桿 ETF 市值 × 倍數加回標的的名目曝險，只代表當天的敏感度，長期報酬不等於標的 × 倍數。",
+      "targets 為 null 代表使用者還沒在 App 設定配置目標；deviations 的 diffTwd 為正是超配（約需減碼的金額），為負是低配。",
     ],
   };
 }
