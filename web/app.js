@@ -1464,6 +1464,9 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
   if (parsed.unclassified.length) throw new Error("有未能可靠解析的紀錄，請先核對後再匯入。");
   const syncedAt = new Date().toISOString();
   const writes = [];
+  // 與既有紀錄對不上的合約：保留原本那份、不覆寫，其餘照常匯入，完成後列出來
+  const kept = new Map();
+  parsed.keptOptions = [];
   for (const option of parsed.options) {
     if (option.adjustment) {
       const adjustedId = contractKey({ ...option, underlying: option.adjustment.symbol });
@@ -1490,19 +1493,29 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
         if (!originals.length) return null;
         for (const row of originals) {
           if (!row || typeof row !== "object") return null;
-          const key = JSON.stringify(["Date", "Action", "Symbol", "Quantity", "Price", "Amount", "Fees & Comm"]
-            .map(field => String(row[field] ?? "").trim()).concat(
-              String(row.Symbol || "").trim() ? "" : String(row.Description || "").trim()));
+          // 比對內容而不是字串格式：嘉信不同時期匯出的「$1,186.50」「1186.5」、日期寫法可能不同
+          const text = (field) => String(row[field] ?? "").trim();
+          const num = (field) => {
+            const t = text(field).replace(/[$,\s]/g, "");
+            return t !== "" && Number.isFinite(Number(t)) ? Number(t) : t;
+          };
+          const key = JSON.stringify([parseSchwabDate(text("Date")) || text("Date"), text("Action"), text("Symbol"),
+            num("Quantity"), num("Price"), num("Amount"), num("Fees & Comm"),
+            text("Symbol") ? "" : text("Description")]);
           counts.set(key, (counts.get(key) || 0) + 1);
         }
       }
       return counts;
     };
     const oldEvents = eventCounts(prior.events), newEvents = eventCounts(option.events);
-    if (!oldEvents || !newEvents || [...oldEvents].some(([key, count]) => (newEvents.get(key) || 0) < count)) {
-      throw new Error("新檔缺少或更動既有選擇權事件，尚未寫入；請匯出完整紀錄並核對，避免覆蓋已入帳的平倉。");
+    const missing = !oldEvents || !newEvents ? null : [...oldEvents].find(([key, count]) => (newEvents.get(key) || 0) < count);
+    if (!oldEvents || !newEvents || missing) {
+      let detail = "";
+      try { const [date, action] = JSON.parse(missing[0]); detail = `${date} ${action}`; } catch { /* 沒有可顯示的事件 */ }
+      kept.set(option.id, { id: option.id, underlying: option.underlying || "", missing: detail });
     }
   }
+  parsed.keptOptions = [...kept.values()];
 
   for (const t of parsed.trades) {
     const { action, ...data } = t;
@@ -1514,6 +1527,7 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
     writes.push({ ref: myDoc("dividends", `schwab_${d.externalId}`), data: { ...data, syncedAt } });
   }
   for (const o of parsed.options) {
+    if (kept.has(o.id)) continue;
     const { id, staleOpen, ...data } = o;
     writes.push({ ref: myDoc("options", id), data: { ...data, syncedAt } });
   }
@@ -1553,7 +1567,7 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
   }
   checkSession();
   if (onAudit) await onAudit({ existingRecords, newRecords: records.length - existingRecords,
-    optionDocuments: parsed.options.length, nameDocuments: Object.keys(parsed.names).length });
+    optionDocuments: parsed.options.length - kept.size, keptOptions: kept.size, nameDocuments: Object.keys(parsed.names).length });
   checkSession();
   await writer(writes, onProgress);
   return writes.length;
@@ -2789,6 +2803,10 @@ function renderImportPreview(panel, parsed, filename) {
           });
         });
         status.textContent = `完成，共寫入 ${n} 筆。重複匯入同一份不會產生重複資料。`;
+        if (parsed.keptOptions?.length) {
+          status.textContent += `另有 ${parsed.keptOptions.length} 個選擇權合約和 App 既有紀錄不同，保留原紀錄沒有覆寫：` +
+            parsed.keptOptions.map((k) => `${k.id}${k.missing ? `（新檔沒有 ${k.missing}）` : ""}`).join("、") + "。";
+        }
         if (parsed.spinoffCash) {
           await saveSpinoffCash(parsed.spinoffCash);
           status.textContent += "CMCSA → VSNT 分拆已自動確認。";

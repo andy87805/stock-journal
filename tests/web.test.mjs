@@ -552,19 +552,36 @@ test("option overwrite requires all prior events including duplicate occurrences
     [[], [opening], false],
     [[opening], [{ ...opening, Amount: "$201" }], false],
   ]) {
-    let commits = 0;
+    const written = [];
     const c = vm.createContext({ Date, session: { uid: "test" },
       parseSchwabDate: v => v,
       myDoc: (name, id) => name + "/" + id,
       getDoc: async () => ({ exists: () => true, data: () => ({ openDate: "2026-01-02", events: oldRows }) }),
-      commitInBatches: async () => { commits++; },
+      commitInBatches: async (list) => { written.push(...list.map((w) => w.ref)); },
     });
     vm.runInContext(section("async function importSchwab(", "/* ---------- charts"), c);
-    const run = c.importSchwab({ unclassified: [], trades: [], dividends: [], names: {},
-      range: { from: "2020-01-01", to: "2026-12-31" }, options: [{ id: "same", events: newRows }] });
-    if (allowed) await run; else await assert.rejects(run, /既有選擇權事件/);
-    assert.equal(commits, allowed ? 1 : 0);
+    const parsed = { unclassified: [], trades: [], dividends: [], names: {},
+      range: { from: "2020-01-01", to: "2026-12-31" }, options: [{ id: "same", events: newRows }] };
+    await c.importSchwab(parsed);
+    // 對不上時不覆寫既有合約（其餘資料照常匯入），並列出保留的合約
+    assert.deepEqual([...written], allowed ? ["options/same"] : []);
+    assert.equal(parsed.keptOptions.length, allowed ? 0 : 1);
   }
+});
+
+test("option event comparison ignores export formatting differences", async () => {
+  const opening = option("Sell to Open", "$1,200.00");
+  const written = [];
+  const c = vm.createContext({ Date, session: { uid: "test" }, parseSchwabDate: v => v,
+    myDoc: (name, id) => name + "/" + id,
+    getDoc: async () => ({ exists: () => true, data: () => ({ openDate: "2026-01-02", events: [{ ...opening, Amount: "1200" }] }) }),
+    commitInBatches: async (list) => { written.push(...list.map((w) => w.ref)); },
+  });
+  vm.runInContext(section("async function importSchwab(", "/* ---------- charts"), c);
+  const parsed = { unclassified: [], trades: [], dividends: [], names: {},
+    range: { from: "2020-01-01", to: "2026-12-31" }, options: [{ id: "same", events: [opening] }] };
+  await c.importSchwab(parsed);
+  assert.deepEqual([...written], ["options/same"]);
 });
 
 test("merged adjustment source events compare equal to original legs", async () => {
