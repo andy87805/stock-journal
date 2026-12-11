@@ -1924,6 +1924,64 @@ function buttonState(button, stateName, text) {
   if (stateName === "done") { button.dataset.done = text || "完成"; button.classList.add("is-done"); }
 }
 
+/* ---------- 通知 ---------- */
+
+// 匯入這類要等一陣子的動作，完成時使用者可能已經捲走或切到別頁，畫面角落跳一則通知
+function toast(title, sub = "", kind = "ok") {
+  let stack = document.getElementById("toasts");
+  if (!stack) {
+    stack = el("div", { id: "toasts", class: "toasts", role: "status", "aria-live": "polite" });
+    document.body.appendChild(stack);
+  }
+  const icon = kind === "danger" ? "!" : kind === "info" ? "i" : "✓";
+  const node = el("div", { class: `toast ${kind}` }, [el("i", { "aria-hidden": "true", text: icon }),
+    el("div", {}, [title, sub ? el("small", { text: sub }) : null])]);
+  const close = () => {
+    if (!node.isConnected) return;
+    node.classList.add("bye");
+    setTimeout(() => node.remove(), 380);
+  };
+  node.addEventListener("click", close);
+  stack.prepend(node);
+  [...stack.children].slice(3).forEach((n) => n.remove());
+  setTimeout(close, kind === "danger" ? 9000 : 5000);
+  return node;
+}
+
+/* ---------- 數量加減 ---------- */
+
+// 包住原本的數字輸入框：仍可直接打字（美股零股），− / + 每次加減 1，按住會越加越快
+function stepper(input, { step = 1, onChange } = {}) {
+  const change = (dir) => {
+    const cur = Number(input.value) || 0;
+    const next = Math.max(0, Math.round((cur + dir * step) * 1e6) / 1e6);
+    input.value = String(next);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    minus.disabled = next <= 0;
+  };
+  const hold = (button, dir) => {
+    let timer = null;
+    const stop = () => { clearTimeout(timer); timer = null; };
+    button.addEventListener("pointerdown", (ev) => {
+      ev.preventDefault();
+      change(dir);
+      let delay = 420;
+      const again = () => { change(dir); delay = Math.max(60, delay * 0.8); timer = setTimeout(again, delay); };
+      timer = setTimeout(again, delay);
+    });
+    for (const type of ["pointerup", "pointerleave", "pointercancel"]) button.addEventListener(type, stop);
+    // 鍵盤（Enter / 空白鍵）觸發的 click 沒有 pointerdown
+    button.addEventListener("click", (ev) => { if (ev.detail === 0) change(dir); });
+  };
+  const minus = el("button", { type: "button", class: "step-btn", "aria-label": "減少", text: "−" });
+  const plus = el("button", { type: "button", class: "step-btn", "aria-label": "增加", text: "+" });
+  hold(minus, -1);
+  hold(plus, 1);
+  input.addEventListener("input", () => { minus.disabled = !(Number(input.value) > 0); onChange?.(); });
+  minus.disabled = !(Number(input.value) > 0);
+  return el("div", { class: "stepper" }, [minus, input, plus]);
+}
+
 /* ---------- 市場鏡片 ---------- */
 
 const MARKET_LABEL = { all: "全部", TW: "台股", US: "美股" };
@@ -2701,9 +2759,11 @@ function renderPositionsPreview(panel, positions, filename) {
       notes.push("下一步：到嘉信「History」匯出最新的交易紀錄 JSON 再匯入一次。若要讓美元現金自動使用持股檔，到「現金流」頁勾選。");
       status.textContent = notes.join("");
       buttonState(confirmBtn, "done", "已儲存");
+      toast("嘉信持股檔已儲存", `${positions.asOfDate} · ${positions.holdings.length} 檔持股`);
       setTimeout(() => confirmBtn.remove(), 1600);
     } catch (err) {
       status.textContent = `儲存失敗：${err.message}`;
+      toast("持股檔儲存失敗", err.message, "danger");
       buttonState(confirmBtn, null);
       confirmBtn.disabled = false;
     }
@@ -2910,9 +2970,12 @@ function renderImportPreview(panel, parsed, filename) {
         setBar(100);
         bar.classList.add("done");
         buttonState(confirmBtn, "done", "已匯入");
+        toast("交易紀錄匯入完成", n ? `寫入 ${n} 筆，重複的資料已自動略過` : "沒有新資料，App 已是最新",
+          parsed.keptOptions?.length ? "info" : "ok");
         setTimeout(() => confirmBtn.remove(), 1600);
       } catch (err) {
         status.textContent = `寫入失敗：${err.message}`;
+        toast("交易紀錄匯入失敗", err.message, "danger");
         bar.classList.add("hidden");
         buttonState(confirmBtn, null);
         confirmBtn.disabled = false;
@@ -3119,6 +3182,17 @@ function buildTradeForm() {
     if (guessed && !marketTouched) inputs.market.value = guessed;
   });
 
+  // 小計跟著股數與成交價即時更新，輸入時就能看出有沒有打錯位數
+  const subtotalValue = el("b", { text: "—" });
+  const subtotal = el("div", { class: "step-sub" }, [el("span", { text: "小計" }), subtotalValue]);
+  const updateSubtotal = () => {
+    const q = Number(inputs.quantity.value), p = Number(inputs.price.value);
+    subtotalValue.textContent = q > 0 && p > 0 ? fmtMoney(q * p, inputs.market.value === "US" ? "USD" : "TWD", 2) : "—";
+  };
+  const quantityStepper = stepper(inputs.quantity, { onChange: updateSubtotal });
+  inputs.price.addEventListener("input", updateSubtotal);
+  inputs.market.addEventListener("change", updateSubtotal);
+
   const submit = el("button", { class: "btn btn-primary", text: "儲存", type: "submit" });
   const message = el("p", { class: "form-error", role: "alert" });
 
@@ -3166,13 +3240,15 @@ function buildTradeForm() {
         inputs.fee.value = "";
         inputs.tax.value = "";
         inputs.note.value = "";
+        updateSubtotal();
         toggleTradeForm();
       },
     },
     [
       el("div", { class: "field-row" }, [field("代號", inputs.symbol), field("市場", inputs.market)]),
       el("div", { class: "field-row" }, [field("買賣", inputs.side), field("日期", inputs.date)]),
-      el("div", { class: "field-row" }, [field("股數", inputs.quantity), field("成交價", inputs.price)]),
+      field("股數", el("div", {}, [quantityStepper, subtotal])),
+      field("成交價", inputs.price),
       el("div", { class: "field-row" }, [field("手續費", inputs.fee), field("交易稅", inputs.tax)]),
       field("備註", inputs.note),
       message,

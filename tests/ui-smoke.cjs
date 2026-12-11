@@ -31,6 +31,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.symbols={'TW:2330':{name:'台積電'},'TW:0050':{name:'元大台灣50'}};
       state.realized=[100,-40,200,-80,120].map((pnl,i)=>({symbol:'TEST',market:'TW',currency:'TWD',sellDate:new Date(2026,i,12),pnl,entryCost:100}));
     ` });
+    // 數量加減：+ 兩次、− 一次，小計跟著成交價更新；通知會出現在畫面上
+    await page.evaluate(() => { location.hash = "#/ledger"; render(); toggleTradeForm(); });
+    await page.locator('#tradeForm input[placeholder="成交價"]').fill("10");
+    await page.getByRole("button", { name: "增加" }).click();
+    await page.getByRole("button", { name: "增加" }).click();
+    await page.getByRole("button", { name: "減少" }).click();
+    assert.equal(await page.locator('#tradeForm input[placeholder="股數"]').inputValue(), "1");
+    assert.match(await page.locator("#tradeForm .step-sub").innerText(), /10\.00/);
+    await page.evaluate(() => toast("交易紀錄匯入完成", "寫入 3 筆"));
+    assert.match(await page.locator("#toasts").innerText(), /匯入完成[\s\S]*寫入 3 筆/);
+    await page.evaluate(() => { document.getElementById("toasts").remove(); toggleTradeForm(); });
     const results = [];
     for (const theme of ["dark", "light"]) for (const width of [375, 430, 1440]) {
       await page.setViewportSize({ width, height: 950 });

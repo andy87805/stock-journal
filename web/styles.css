@@ -1038,14 +1038,14 @@ input[type="file"]::file-selector-button { font: inherit; font-weight: 600; marg
 /* 拖曳滑桿：灰軌 + 實心填色 + 帶綠點的白色把手 */
 input.pnl-slider { -webkit-appearance: none; appearance: none; height: 32px; background: transparent; --v: 100%; }
 input.pnl-slider::-webkit-slider-runnable-track { height: 8px; border-radius: 4px;
-  background: linear-gradient(var(--fg), var(--fg)) 0 0 / var(--v) 100% no-repeat, var(--soft); }
+  background: linear-gradient(var(--accent), var(--accent)) 0 0 / var(--v) 100% no-repeat, var(--soft); }
 input.pnl-slider::-moz-range-track { height: 8px; border-radius: 4px; background: var(--soft); }
-input.pnl-slider::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--fg); }
+input.pnl-slider::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--accent); }
 input.pnl-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%;
   border: 0; box-shadow: 0 2px 8px rgba(0, 0, 0, .3), 0 0 0 1px var(--line);
-  background: radial-gradient(circle, var(--btn-primary) 0 4px, #fff 4.5px); transition: transform .4s var(--spring); }
+  background: radial-gradient(circle, var(--accent) 0 4px, #fff 4.5px); transition: transform .4s var(--spring); }
 input.pnl-slider::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; border: 0;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .3); background: radial-gradient(circle, var(--btn-primary) 0 4px, #fff 4.5px); }
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .3); background: radial-gradient(circle, var(--accent) 0 4px, #fff 4.5px); }
 input.pnl-slider:active::-webkit-slider-thumb { transform: scale(1.22); }
 
 /* 分頁器：上一頁 / 下一頁變成圓鈕 */
@@ -1058,3 +1058,38 @@ input.pnl-slider:active::-webkit-slider-thumb { transform: scale(1.22); }
   .btn:active:not(:disabled), .tabnav a:active { transform: none; }
 }
 label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 10px; margin: 8px 0; cursor: pointer; }
+
+/* 數量加減：− / + 圓鈕夾住可直接輸入的數字，按住會連續加減 */
+.stepper { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 14px; background: var(--soft); }
+.stepper input { flex: 1; min-width: 0; text-align: center; font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums;
+  background: transparent; border-color: transparent; padding: 6px 4px; -moz-appearance: textfield; }
+.stepper input::-webkit-inner-spin-button, .stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.stepper input:focus { background: var(--canvas); }
+.step-btn { flex: none; width: 38px; height: 38px; border-radius: 12px; border: 1px solid var(--border); background: var(--canvas);
+  color: var(--fg); display: grid; place-items: center; cursor: pointer; font-family: inherit; font-size: 22px; font-weight: 500; line-height: 1; padding: 0;
+  box-shadow: var(--shadow); transition: transform .35s var(--spring), background .25s, color .25s, border-color .25s; touch-action: manipulation; }
+.step-btn:active, .step-btn.tap { transform: scale(.86); background: var(--accent); border-color: var(--accent); color: #fff; }
+.step-btn:disabled { opacity: .4; }
+.step-sub { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
+.step-sub b { color: var(--fg); font-variant-numeric: tabular-nums; }
+
+/* 通知：手機在底部、桌面在右上；最新一則深色置頂，舊的往下推，五秒後自動收起 */
+.toasts { position: fixed; z-index: 50; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  display: flex; flex-direction: column-reverse; gap: 8px; pointer-events: none; }
+@media (min-width: 700px) { .toasts { left: auto; right: 20px; bottom: auto; top: 120px; width: 360px; flex-direction: column; } }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px;
+  background: var(--canvas); color: var(--fg); border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .22); cursor: pointer;
+  animation: toast-in .7s var(--spring) both; transition: opacity .35s, transform .5s var(--spring); }
+.toast.bye { opacity: 0; transform: translateY(12px) scale(.92); }
+.toast > i { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-style: normal;
+  font-weight: 800; color: #fff; background: var(--btn-primary); }
+.toast.danger > i { background: var(--danger); }
+.toast.info > i { background: var(--accent); }
+.toast div { min-width: 0; font-weight: 600; line-height: 1.3; }
+.toast small { display: block; font-weight: 400; font-size: 12px; color: var(--fg-muted); margin-top: 2px; overflow-wrap: anywhere; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(24px) scale(.86); } }
+@media (prefers-reduced-motion: reduce) {
+  .step-btn, .toast { transition: none; animation: none; }
+  .step-btn:active, .step-btn.tap { transform: none; }
+}
