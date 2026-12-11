@@ -233,6 +233,7 @@ const ctx = vm.createContext({
   parseDate: value => value ? new Date(value) : null,
   symbolKey: (market, symbol) => market + ":" + symbol,
   symbolVariants, canonicalSymbol,
+  defaultCorporateActions: () => [],
 });
 vm.runInContext(section("const SCHWAB_ACTIONS", "const BATCH_LIMIT"), ctx);
 vm.runInContext(section("function computeBook(", "const marketValue ="), ctx);
@@ -714,4 +715,42 @@ test("daily price change uses previous snapshot prices and current shares only",
   assert.deepEqual([r.since, r.changeTwd, r.covered, r.skipped], ["2026-12-10", 500 - 300, 2, 1]);
   assert.equal(r.changePct, 0.5);
   assert.equal(dailyPriceChange(null, now, 30), null);
+});
+
+test("confirmed CMCSA→VSNT spinoff splits cost and books cash in lieu", async () => {
+  const { confirmedSpinoffs, validateSpinoffConfirmation } = await import("../web/corporate-actions.mjs");
+  const id = "CMCSA-VSNT-2026-01-02";
+  assert.throws(() => validateSpinoffConfirmation(id, { parentBasisPct: "100", confirmed: true }), /0–100/);
+  assert.throws(() => validateSpinoffConfirmation(id, { parentBasisPct: "94.55", confirmed: true, needsCash: true }), /Cash In Lieu/);
+  const saved = { id, ...validateSpinoffConfirmation(id, { parentBasisPct: "94.55", cashInLieu: "15.47", confirmed: true, needsCash: true }) };
+  const actions = confirmedSpinoffs([saved]);
+  // 60 股 CMCSA、均價 30（成本 1800）→ 2.4 股 VSNT：2 股留著，0.4 股換現金
+  const trades = [{ broker: "schwab", market: "US", symbol: "CMCSA", currency: "USD", side: "buy", quantity: 60, price: 30, fee: 0, tradeDate: new Date("2025-06-01") }];
+  const book = ctx.computeBook(trades, actions);
+  assert.equal(book.issues.length, 0);
+  const pos = Object.fromEntries(book.positions.map((p) => [p.symbol, p]));
+  assert.ok(Math.abs(pos.CMCSA.shares * pos.CMCSA.avgCost - 1800 * 0.9455) < 1e-6);
+  assert.ok(Math.abs(pos.VSNT.shares - 2) < 1e-9);
+  const childCost = 1800 * 0.0545;
+  assert.ok(Math.abs(pos.VSNT.shares * pos.VSNT.avgCost - childCost * 2 / 2.4) < 1e-6);
+  const lot = book.lots.find((l) => l.symbol === "VSNT");
+  assert.ok(Math.abs(lot.realizedPnL - (15.47 - childCost * 0.4 / 2.4)) < 1e-6);
+  // 總成本守恆：CMCSA + VSNT 剩餘 + 零股成本 = 原成本
+  assert.ok(Math.abs(pos.CMCSA.shares * pos.CMCSA.avgCost + pos.VSNT.shares * pos.VSNT.avgCost + lot.costBasis - 1800) < 1e-6);
+  // 未確認時照舊隔離
+  assert.equal(ctx.computeBook(trades, []).issues[0].symbol, "CMCSA");
+});
+
+test("snapshot engine applies the same confirmed spinoff", async () => {
+  const { valueSnapshot, heldSymbols } = await import("../sync/value_snapshot.mjs");
+  const now = new Date("2026-12-11T06:00:00Z");
+  const data = {
+    trades: [{ broker: "schwab", market: "US", symbol: "CMCSA", currency: "USD", side: "buy", quantity: 50, price: 30, fee: 0, tradeDate: "2025-06-01T00:00:00Z" }],
+    corporateActions: [{ id: "CMCSA-VSNT-2026-01-02", parentBasisPct: 94.55, cashInLieu: null, confirmed: true }],
+    quotes: {}, positions: [],
+  };
+  const snap = valueSnapshot(data, now);
+  assert.deepEqual(snap.holdings.map((h) => [h.symbol, h.shares]).sort(), [["CMCSA", 50], ["VSNT", 2]]);
+  assert.ok(!snap.issues.some((i) => i.includes("VSNT 分拆")));
+  assert.deepEqual(heldSymbols(data, now), ["US:CMCSA", "US:VSNT"]);
 });

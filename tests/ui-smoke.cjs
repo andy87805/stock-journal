@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation", "corporate-actions"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export (?:async )?(?:function|const) (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/^import .*$/gm, "").replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
@@ -206,6 +206,31 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       location.hash = "#/"; render();
     });
     assert.match(await page.locator("#view").innerText(), /較 01-01 價格變動[\s\S]*NT\$500/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    // 分拆核對：交易紀錄頁上方填比例與零股現金，確認後黃字消失
+    await page.evaluate(() => {
+      state.trades = [{ id: "c1", broker: "schwab", market: "US", symbol: "CMCSA", currency: "USD", side: "buy", quantity: 60, price: 30, fee: 0, tax: 0, tradeDate: new Date("2025-06-01T00:00:00Z"), note: "", externalId: "x" }];
+      state.corporateActions = [];
+      location.hash = "#/ledger"; render();
+    });
+    let ledgerText = await page.locator("#view").innerText();
+    assert.match(ledgerText, /VSNT 分拆成本尚未分攤/);
+    assert.match(ledgerText, /核對 CMCSA → VSNT 分拆[\s\S]*60 股 CMCSA[\s\S]*2\.4000 股/);
+    await page.getByRole("button", { name: "確認分拆成本" }).click();
+    assert.match(await page.locator("#view").innerText(), /請確認已對照/);
+    await page.getByLabel("我已對照嘉信顯示的成本").check();
+    await page.getByRole("button", { name: "確認分拆成本" }).click();
+    assert.match(await page.locator("#view").innerText(), /Cash In Lieu/);
+    await page.getByLabel("VSNT 零股現金 USD（沒有不足一股就留空）").fill("15.47");
+    await page.getByRole("button", { name: "確認分拆成本" }).click();
+    const saved = await page.evaluate(() => fakeWrites.at(-1));
+    assert.equal(saved.path, "users/synthetic/corporateActions/CMCSA-VSNT-2026-01-02");
+    assert.deepEqual([saved.value.parentBasisPct, saved.value.cashInLieu], [94.55, 15.47]);
+    await page.evaluate((v) => { state.corporateActions = [{ ...v, id: "CMCSA-VSNT-2026-01-02" }]; render(); }, saved.value);
+    ledgerText = await page.locator("#view").innerText();
+    assert.doesNotMatch(ledgerText, /分拆成本尚未分攤/);
+    assert.match(ledgerText, /已確認：CMCSA 保留 94\.55% 成本/);
+    assert.equal(await page.evaluate(() => computeBook(state.trades).positions.map((p) => p.symbol).sort().join(",")), "CMCSA,VSNT");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     // 分頁：次要分頁收在「更多」，目前頁在裡面時自動展開
     await page.evaluate(() => { location.hash = "#/"; render(); });

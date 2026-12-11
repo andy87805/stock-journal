@@ -11,10 +11,11 @@ from pathlib import Path
 ENGINE = Path(__file__).with_name("value_snapshot.mjs")
 
 
-def held_for_user(trades, positions, run=subprocess.run):
+def held_for_user(trades, positions, run=subprocess.run, corporate_actions=()):
     payload = {
         "trades": trades,
         "positions": [{k: p.get(k) for k in ("symbol", "market", "shares")} for p in positions],
+        "corporateActions": list(corporate_actions),
     }
     try:
         result = run(["node", str(ENGINE), "--held"], input=json.dumps(payload, default=lambda v: v.isoformat()),
@@ -34,7 +35,8 @@ def held_symbols_all_users(db):
     for root in all_user_roots(db):
         trades = [d.to_dict() for d in root.collection("trades").stream()]
         positions = [d.to_dict() for d in root.collection("positions").stream()]
-        user_held = held_for_user(trades, positions)
+        actions = [{**d.to_dict(), "id": d.id} for d in root.collection("corporateActions").stream()]
+        user_held = held_for_user(trades, positions, corporate_actions=actions)
         if user_held is None:
             return None
         held |= user_held

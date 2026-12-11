@@ -39,6 +39,7 @@ import { isEtf, resolveSector } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
 import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
+import { SPINOFFS, confirmedSpinoffs, validateSpinoffConfirmation, spinoffAllocation } from "./corporate-actions.mjs";
 import { leveragedExposure, validateTargets, targetDeviations, dailyPriceChange, TARGET_GROUPS, TARGET_LABELS } from "./allocation.mjs";
 
 const app = initializeApp(firebaseConfig);
@@ -70,7 +71,7 @@ const sharedDoc = (name, id) => doc(db, name, id);
 const state = {
   cashflowsLoaded: false, snapshotsLoaded: false,
   optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-  brokerCash: null, cashBalance: null, targets: null,
+  brokerCash: null, cashBalance: null, targets: null, corporateActions: [],
   cashflows: [],
   cashflowsError: "",
   snapshots: [],
@@ -241,7 +242,33 @@ const positionKey = (t) => `${t.market}:${t.symbol}`;
 
 // 買進滾動平均成本（手續費計入成本），賣出時以當下均價認列已實現損益。
 // 持有天數的起算點在部位從 0 變正時重設，中途加碼不重算加權起始日。
-function computeBook(trades) {
+function defaultCorporateActions() {
+  return confirmedSpinoffs(state.corporateActions);
+}
+
+// actions：已確認的分拆（web/corporate-actions.mjs confirmedSpinoffs）。App 由 state 取得，
+// 快照與同步腳本在 vm 裡提供 defaultCorporateActions。
+function computeBook(trades, actions = defaultCorporateActions(), { quarantineSpinoff = true } = {}) {
+  // 分拆：舊股成本依確認的比例分給新股，新股以分到的成本「買進」，不足一股的部分以零股現金「賣出」。
+  // 用舊股在生效日前的部位（同一套記帳規則）算股數與平均成本。
+  const extra = [];
+  for (const a of actions) {
+    const effective = new Date(a.effective + "T00:00:00Z");
+    const before = trades.filter((t) => t.market === a.market && t.symbol === a.parent && t.tradeDate < effective);
+    const pos = before.length ? computeBook(before, [], { quarantineSpinoff: false }).positions[0] : null;
+    if (!pos || !(pos.shares > 0.000001)) continue;
+    const childShares = pos.shares * a.ratio;
+    const childCost = pos.shares * pos.avgCost * (1 - a.parentBasisPct / 100);
+    const base = { market: a.market, currency: a.currency, broker: "schwab", tradeDate: effective, fee: 0, tax: 0, corporateAction: a.id };
+    extra.push({ ...base, symbol: a.parent, side: "basis-adjust", factor: a.parentBasisPct / 100 });
+    extra.push({ ...base, symbol: a.child, side: "buy", quantity: childShares, price: childCost / childShares });
+    const fraction = childShares - Math.floor(childShares + 0.000000001);
+    if (fraction > 0.000001 && a.cashInLieu !== null) {
+      extra.push({ ...base, symbol: a.child, side: "sell", quantity: fraction, price: a.cashInLieu / fraction });
+    }
+  }
+  if (extra.length) trades = [...trades, ...extra];
+
   const bySymbol = new Map();
   for (const t of trades) {
     const key = positionKey(t);
@@ -257,7 +284,8 @@ function computeBook(trades) {
     // Comcast 分拆於 2026-01-02 收盤後完成；目前 schema 尚無成本分攤。
     // 只隔離生效時仍持有的舊嘉信部位，不影響事前已賣光或事後才買入者。
     const spinoffDate = new Date("2026-01-03T00:00:00Z");
-    if (key === "US:CMCSA" && Date.now() >= +spinoffDate &&
+    if (quarantineSpinoff && key === "US:CMCSA" && Date.now() >= +spinoffDate &&
+        !list.some(t => t.side === "basis-adjust") &&
         list.some(t => t.broker === "schwab" && t.tradeDate < spinoffDate)) {
       list.push({ side: "pending-spinoff", tradeDate: spinoffDate, broker: "schwab", currency: "USD" });
     }
@@ -271,7 +299,8 @@ function computeBook(trades) {
       }
     }
     // 生效日開盤前完成換股，必須早於同日買賣。
-    list.sort((a, b) => a.tradeDate - b.tradeDate || Number(b.side === "split") - Number(a.side === "split"));
+    const corporate = (t) => Number(t.side === "split" || t.side === "basis-adjust");
+    list.sort((a, b) => a.tradeDate - b.tradeDate || corporate(b) - corporate(a));
     const lotStart = lots.length;
     let incomplete = false;
     let shares = 0;
@@ -286,10 +315,14 @@ function computeBook(trades) {
     for (const t of list) {
       if (t.side === "pending-spinoff") {
         if (shares > 0.000001) {
-          issues.push({ symbol, market, message: "VSNT 分拆成本尚未分攤，需核對嘉信分拆後成本與零股交割成本" });
+          issues.push({ symbol, market, message: "VSNT 分拆成本尚未分攤，請到「交易紀錄」頁上方的「核對 CMCSA → VSNT 分拆」填入成本比例與零股現金" });
           incomplete = true;
           break;
         }
+        continue;
+      }
+      if (t.side === "basis-adjust") {
+        avgCost *= t.factor;
         continue;
       }
       if (t.side === "split") {
@@ -711,7 +744,7 @@ function unsubscribeAll() {
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-    brokerCash: null, cashBalance: null, targets: null,
+    brokerCash: null, cashBalance: null, targets: null, corporateActions: [],
     positions: [], realized: [], lots: [], trades: [], dividends: [], options: [],
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
@@ -722,6 +755,9 @@ function subscribe() {
   unsubs.push(onSnapshot(myDoc("brokerCash", "sinopac"), snap => {
     state.brokerCash = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.brokerCash = null; }));
+  unsubs.push(onSnapshot(myCol("corporateActions"), snap => {
+    state.corporateActions = snap.docs.map(d => ({ ...d.data(), id: d.id })); scheduleRender();
+  }, () => { state.corporateActions = []; }));
   unsubs.push(onSnapshot(myDoc("settings", "targets"), snap => {
     state.targets = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.targets = null; }));
@@ -1152,9 +1188,16 @@ function parseSchwabExport(json, ignoredSymbols = []) {
       out.ignoredActions[action] = (out.ignoredActions[action] || 0) + 1;
       continue;
     }
+    if (action === "Cash In Lieu" && symbol === "VSNT" && date === "2026-01-02" &&
+        (state.corporateActions || []).some(a => a.id === "CMCSA-VSNT-2026-01-02" && a.confirmed === true)) {
+      // 已在「核對分拆」確認：零股現金由分拆成本分攤處理，這列不另外寫入
+      out.ignored++;
+      out.ignoredActions[action] = (out.ignoredActions[action] || 0) + 1;
+      continue;
+    }
     if (action === "Cash In Lieu" && symbol === "VSNT" && date === "2026-01-02") {
       out.unclassified.push({ action, symbol, date: row.Date,
-        why: "收到 USD " + amount.toFixed(2) + "，不是股息或全額獲利。請提供嘉信 VSNT 零股出售的股數及成本，和 CMCSA 分拆後的持股成本；未核對前不寫入。" });
+        why: "收到 USD " + amount.toFixed(2) + "，是 VSNT 不足一股的零股現金，不是股息或全額獲利。請到「交易紀錄」頁的「核對 CMCSA → VSNT 分拆」填入這個金額與成本比例；確認後重新匯入即可。" });
       continue;
     }
     if (["Reverse Split", "Stock Split", "Stock Split Adj", "Cash In Lieu"].includes(action)) {
@@ -2126,6 +2169,82 @@ function ledgerRow(tx) {
   return row;
 }
 
+// 分拆成本分攤：只在分拆時仍持有舊股、或已經確認過時出現。
+function spinoffConfirmBox() {
+  const def = SPINOFFS["CMCSA-VSNT-2026-01-02"];
+  const effective = new Date(def.effective + "T00:00:00Z");
+  const before = state.trades.filter((t) => t.market === def.market && t.symbol === def.parent && t.tradeDate < effective);
+  const pos = before.length ? computeBook(before, [], { quarantineSpinoff: false }).positions[0] : null;
+  const saved = state.corporateActions.find((a) => a.id === def.id);
+  if (!pos && !saved) return null;
+  const uid = session.uid;
+  const body = el("div", { class: "box-body" });
+  const status = el("p", { class: "row-sub", role: "status" });
+
+  if (saved?.confirmed) {
+    const a = confirmedSpinoffs([saved])[0];
+    const alloc = pos ? spinoffAllocation(a, pos.shares, pos.avgCost) : null;
+    body.append(
+      el("p", { class: "row-sub", text: `已確認：${def.parent} 保留 ${a.parentBasisPct}% 成本` +
+        (alloc ? `（${fmtMoney(alloc.parentCostAfter, "USD", 2)}），${def.child} ${fmtShares(alloc.childShares)} 股分到 ${fmtMoney(alloc.childCost, "USD", 2)}` : "") +
+        (a.cashInLieu !== null ? `；零股現金 ${fmtMoney(a.cashInLieu, "USD", 2)}` : "") + "。" }),
+      el("button", { class: "btn", text: "取消這次確認", onclick: async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
+          await deleteDoc(doc(db, "users", uid, "corporateActions", def.id));
+        } catch (err) { status.textContent = err.message; button.disabled = false; }
+      } }),
+      status,
+    );
+    return box(`${def.parent} → ${def.child} 分拆（${def.date}）`, [body]);
+  }
+
+  const action = { ...def, parentBasisPct: def.suggestedParentBasisPct };
+  const preview = spinoffAllocation(action, pos.shares, pos.avgCost);
+  const pct = el("input", { id: "spinoff-pct", inputmode: "decimal", placeholder: String(def.suggestedParentBasisPct) });
+  const cash = el("input", { id: "spinoff-cash", inputmode: "decimal", placeholder: "例：15.47" });
+  const confirmed = el("input", { type: "checkbox" });
+  const previewLine = el("p", { class: "row-sub" });
+  const updatePreview = () => {
+    const p = Number(pct.value || def.suggestedParentBasisPct);
+    if (!(p > 0 && p < 100)) { previewLine.textContent = ""; return; }
+    const a = spinoffAllocation({ ...def, parentBasisPct: p }, pos.shares, pos.avgCost);
+    previewLine.textContent = `套用後：${def.parent} ${fmtShares(pos.shares)} 股成本 ${fmtMoney(a.parentCostBefore, "USD", 2)} → ${fmtMoney(a.parentCostAfter, "USD", 2)}；` +
+      `${def.child} ${fmtShares(a.whole)} 股成本 ${fmtMoney(a.childCost * (a.whole / a.childShares), "USD", 2)}` +
+      (a.fraction ? `，另 ${fmtShares(a.fraction)} 股以零股現金賣出` : "") + "。";
+  };
+  pct.addEventListener("input", updatePreview);
+  updatePreview();
+  const form = el("form", {}, [
+    el("p", { class: "row-sub", text: `分拆生效時你持有 ${fmtShares(pos.shares)} 股 ${def.parent}（成本 ${fmtMoney(preview.parentCostBefore, "USD", 2)}），` +
+      `每 25 股配 1 股 ${def.child}，應收到 ${fmtShares(preview.childShares)} 股。` +
+      `原本的成本要拆一部分給 ${def.child}，比例確認前 ${def.parent} 不計入持股與損益，所以出現黃色提示。` }),
+    el("p", { class: "row-sub", text: `成本比例：Comcast 的 Form 8937 據第三方整理是 ${def.parent} 保留 ${def.suggestedParentBasisPct}%。` +
+      `最準的是嘉信網站「持股」頁 ${def.parent} 與 ${def.child} 的成本：${def.parent} 成本 ÷（兩者相加）× 100。` +
+      `零股現金是嘉信交易紀錄裡 ${def.child} 的「Cash In Lieu」金額。` }),
+    el("div", { class: "field" }, [el("label", { for: "spinoff-pct", text: `${def.parent} 保留的成本比例 %` }), pct]),
+    el("div", { class: "field" }, [el("label", { for: "spinoff-cash", text: `${def.child} 零股現金 USD（沒有不足一股就留空）` }), cash]),
+    previewLine,
+    el("label", {}, [confirmed, " 我已對照嘉信顯示的成本"]),
+    el("button", { type: "submit", class: "btn btn-primary", text: "確認分拆成本" }),
+    status,
+  ]);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      const value = validateSpinoffConfirmation(def.id, { parentBasisPct: pct.value || def.suggestedParentBasisPct,
+        cashInLieu: cash.value, confirmed: confirmed.checked, needsCash: preview.fraction > 0 });
+      if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
+      await setDoc(doc(db, "users", uid, "corporateActions", def.id), value);
+      status.textContent = "已確認，CMCSA 與 VSNT 會重新計入持股與損益。";
+    } catch (err) { status.textContent = err.message; }
+  };
+  body.appendChild(form);
+  return box(`核對 ${def.parent} → ${def.child} 分拆`, [body]);
+}
+
 function viewLedger() {
   const all = allTransactions().filter(inMarket);
   const years = [...new Set(all.filter(t => t.date).map((t) => t.date.getFullYear()))].sort((a, b) => b - a);
@@ -2269,6 +2388,8 @@ function viewLedger() {
       ];
 
   const frag = document.createDocumentFragment();
+  const spinoffBox = spinoffConfirmBox();
+  if (spinoffBox) frag.appendChild(spinoffBox);
   frag.appendChild(marketBar());
   frag.appendChild(
     box(

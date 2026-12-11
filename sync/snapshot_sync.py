@@ -45,6 +45,7 @@ def main():
         payload = {name: [{**d.to_dict(), "id": d.id} for d in root.collection(name).stream()]
                    for name in ("positions", "trades", "options")}
         payload["cashBalance"] = root.collection("settings").document("cashBalance").get().to_dict()
+        payload["corporateActions"] = [{**d.to_dict(), "id": d.id} for d in root.collection("corporateActions").stream()]
         payload["brokerCash"] = root.collection("brokerCash").document("sinopac").get().to_dict()
         # 判斷手動確認的現金能不能沿用：確認之後只要有交易、配息、入出金，現金就變了
         payload.update({name: [{k: v for k, v in d.to_dict().items() if k in ACTIVITY_FIELDS}

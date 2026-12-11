@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { cashForSnapshot, cashActivity } from "../web/cash-balance.mjs";
 import { optionValue } from "../web/option-marks.mjs";
 import { canonicalSymbol } from "../web/symbol-aliases.mjs";
+import { confirmedSpinoffs } from "../web/corporate-actions.mjs";
 
 // Reuse the PWA accounting engine; fail if its extraction boundaries change.
 const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
@@ -12,8 +13,10 @@ const end = source.indexOf("function quoteFor(", start);
 if (start < 0 || end < start) throw Error("Accounting engine not found");
 const engine = source.slice(start, end);
 const valid = v => typeof v === "number" && Number.isFinite(v);
-function bookFor(rawTrades, now) {
-  const context = vm.createContext({ Date, DAY_MS: 86400000, positionKey: t => t.market + ":" + t.symbol });
+function bookFor(rawTrades, now, corporateActions = []) {
+  // 使用者在 App 確認過的分拆成本分攤，跟 App 套用同一份
+  const actions = confirmedSpinoffs(corporateActions);
+  const context = vm.createContext({ Date, DAY_MS: 86400000, positionKey: t => t.market + ":" + t.symbol, defaultCorporateActions: () => actions });
   vm.runInContext(engine, context);
   // 同一檔的不同寫法先合併，跟 App 的 normalizeTrade 一致
   const trades = (rawTrades || []).map(t => ({ ...t, symbol: canonicalSymbol(t.market || "TW", t.symbol), tradeDate: new Date(t.tradeDate) }));
@@ -24,7 +27,7 @@ function bookFor(rawTrades, now) {
 // 目前仍持有的代號（含分割、分拆等記帳規則），給報價與行事曆同步只抓需要的代號。
 // 記帳有未決事項的代號一律保留：寧可多抓，不要讓還持有的部位沒有現價。
 export function heldSymbols(data, now = new Date()) {
-  const book = bookFor(data.trades, now);
+  const book = bookFor(data.trades, now, data.corporateActions);
   const held = new Set(book.positions.filter(p => p.shares > 1e-9).map(p => p.market + ":" + p.symbol));
   for (const i of book.issues) held.add(i.market + ":" + i.symbol);
   for (const p of data.positions || []) if (!(typeof p.shares === "number" && p.shares <= 0)) held.add((p.market || "TW") + ":" + canonicalSymbol(p.market || "TW", p.symbol));
@@ -33,7 +36,7 @@ export function heldSymbols(data, now = new Date()) {
 
 export function valueSnapshot(data, now = new Date()) {
   const issues = [];
-  const book = bookFor(data.trades, now);
+  const book = bookFor(data.trades, now, data.corporateActions);
   issues.push(...book.issues.map(i => i.symbol + ":" + i.message));
   const fresh = date => { const age = +now - +new Date(date); return Number.isFinite(age) && age >= -300000 && age <= 4 * 86400000; };
   const holdings = [];
