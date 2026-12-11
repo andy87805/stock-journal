@@ -4619,6 +4619,9 @@ function syncAgeDays() {
   return (Date.now() - Math.max(...times.map((d) => d.getTime()))) / DAY_MS;
 }
 
+// 同步狀態的來源代碼（Firestore syncMeta 文件 id）對應到畫面上的中文名稱
+const SYNC_LABEL = { quotes: "美股報價", sinopac: "永豐", fx: "匯率", symbols: "代號名稱", calendar: "行事曆" };
+
 function renderSyncBadge() {
   const badge = document.getElementById("syncBadge");
   if (!badge) return;
@@ -4629,15 +4632,16 @@ function renderSyncBadge() {
   const latest = state.syncMeta
     .filter((m) => m.lastSyncAt)
     .sort((a, b) => b.lastSyncAt - a.lastSyncAt)[0];
-  const failed = state.syncMeta.filter((m) => !m.lastSuccess).map((m) => m.id);
-  const partial = state.syncMeta.filter(m => m.lastStatus === "partial").map(m => m.id);
+  const label = (m) => SYNC_LABEL[m.id] || m.id;
+  const failed = state.syncMeta.filter((m) => !m.lastSuccess).map(label);
+  const partial = state.syncMeta.filter(m => m.lastStatus === "partial").map(label);
   const when = latest ? fmtDate(latest.lastSyncAt) : "—";
   const age = syncAgeDays();
   const stale = age !== null && age > SYNC_STALE_DAYS;
   badge.classList.toggle("stale", stale);
-  badge.textContent = stale ? `已 ${Math.floor(age)} 天未同步` : failed.length ? `${when} · ${failed.join("/")} 失敗` :
-    partial.length ? `${when} · ${partial.join("/")} 部分更新` : `同步 ${when}`;
-  badge.title = state.syncMeta.filter(m => m.lastError).map(m => m.id + "：" + m.lastError).join("\n");
+  badge.textContent = stale ? `已 ${Math.floor(age)} 天未同步` : failed.length ? `${when} · ${failed.join("、")}同步失敗` :
+    partial.length ? `${when} · ${partial.join("、")}部分未更新` : `同步 ${when}`;
+  badge.title = state.syncMeta.filter(m => m.lastError).map(m => label(m) + "：" + m.lastError).join("\n");
 }
 
 /* ---------- theme ---------- */

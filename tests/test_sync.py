@@ -25,6 +25,18 @@ class AliasParityTests(unittest.TestCase):
         self.assertEqual(ast.literal_eval(node.value), js)
         self.assertTrue(js)
 
+class QuoteSymbolTests(unittest.TestCase):
+    def test_cusip_bonds_are_not_quoted(self):
+        import re
+        ns = functions("sync/quotes_sync.py", {"is_cusip"})
+        ns["CUSIP"] = re.compile(r"^[0-9][0-9A-Z]{7}[0-9]$")
+        for s in ("66405SCZ1", "34387AFW4", "912828XG0"):
+            self.assertTrue(ns["is_cusip"](s), s)
+        for s in ("AAPL", "BRK/B", "2330", "00406A", ""):
+            self.assertFalse(ns["is_cusip"](s), s)
+        web = (ROOT / "web/trade-form.mjs").read_text(encoding="utf-8")
+        self.assertIn("[0-9][0-9A-Z]{7}[0-9]", web)
+
 class SyncTests(unittest.TestCase):
     def setUp(self):
         self.ns = functions("sync/shioaji_sync.py", {"_f", "_date_str", "build_positions", "weighted_entry_date", "_build_realized_window", "build_realized", "build_broker_cash"})

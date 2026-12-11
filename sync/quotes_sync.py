@@ -9,6 +9,7 @@
 不要拿舊價或猜的數字充數。
 """
 import argparse
+import re
 import json
 import os
 import sys
@@ -65,6 +66,15 @@ def fetch_finnhub(symbol: str, api_key: str):
     return float(price) if price else None
 
 
+CUSIP = re.compile(r"^[0-9][0-9A-Z]{7}[0-9]$")
+
+
+def is_cusip(symbol):
+    """9 碼 CUSIP 是美國債券、定存單：Yahoo 與 Finnhub 都沒有報價，抓了只會每次都算成失敗。
+    這類部位在 App 以成本估值；和前端 guessMarket 用同一個格式判斷。"""
+    return bool(CUSIP.match(str(symbol or "").strip().upper()))
+
+
 def collect_us_symbols(db):
     """現價是共用資料，要涵蓋所有使用者的持股，不然另一個人的部位會顯示未估值。
 
@@ -79,7 +89,7 @@ def collect_us_symbols(db):
 
     held = held_symbols_all_users(db)
     if held is not None:
-        return sorted(symbol for market, symbol in held if market == MARKET)
+        return sorted(symbol for market, symbol in held if market == MARKET and not is_cusip(symbol))
     print("[quotes_sync] 無法判斷目前持股，改抓所有交易過的代號")
 
     symbols = set()
@@ -88,7 +98,7 @@ def collect_us_symbols(db):
         ignored = set((settings.to_dict() or {}).get("ignoredSymbols", []) if settings.exists else [])
         for doc in root.collection("trades").stream():
             d = doc.to_dict()
-            if d.get("market") == MARKET and d.get("symbol") and d["symbol"] not in ignored:
+            if d.get("market") == MARKET and d.get("symbol") and d["symbol"] not in ignored and not is_cusip(d["symbol"]):
                 symbols.add(d["symbol"])
     return sorted(symbols)
 
