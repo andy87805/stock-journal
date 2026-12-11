@@ -742,6 +742,7 @@ function unsubscribeAll() {
     }
   }
   unsubs = [];
+  ledgerImportPanel = null;
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
@@ -2425,7 +2426,8 @@ function viewLedger() {
   const headerActions = el("div", { style: "display:flex;gap:8px" }, [importBtn, addBtn]);
 
   const form = el("div", { class: "box-body hidden", id: "tradeForm" }, [buildTradeForm()]);
-  const importPanel = el("div", { class: "box-body hidden", id: "importPanel" });
+  // 匯入中 Firestore 監聽會觸發整頁重繪；沿用同一個預覽區塊，進度與錯誤訊息才不會被清掉
+  const importPanel = ledgerImportPanel ||= el("div", { class: "box-body hidden", id: "importPanel" });
   const fileInput = el("input", {
     type: "file",
     id: "schwabFile",
@@ -2700,6 +2702,8 @@ function wrongMarketFlash(groups) {
   }
   return flash;
 }
+
+let ledgerImportPanel = null;
 
 async function handleSchwabFile(file) {
   const panel = document.getElementById("importPanel");
@@ -3946,6 +3950,7 @@ function viewTrash() {
       el("p", { class: "row-sub", text: run.audit ? "交易／股利：新增 " + run.audit.newRecords + " 筆、既有 " + run.audit.existingRecords + " 筆" : "前置檢查尚未完成" }),
       undoButton, feedback,
       run.undoError ? el("p", { class: "row-sub", style: "overflow-wrap:anywhere", text: run.undoError }) : null,
+      run.error && run.status !== "completed" ? el("p", { class: "row-sub loss", style: "overflow-wrap:anywhere", text: "原因：" + run.error }) : null,
     ])]));
   }
   if (!state.importRuns.length && !state.importRunsError) frag.appendChild(el("p", { class: "muted", text: "尚無新版匯入紀錄。" }));

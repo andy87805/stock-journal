@@ -104,7 +104,8 @@ test("get_holdings returns latest snapshot with names and sync status, only read
   assert.equal(data.holdings.find((h) => h.symbol === "0050").name, "元大台灣50");
   assert.equal(data.syncStatus.sinopac.lastSuccess, true);
   // 只算完成的匯入；中斷的那次不算
-  assert.deepEqual(data.syncStatus.schwabImport, { lastImportAt: "2026-11-20T01:01:00.000Z", ageDays: 20, stale: true });
+  assert.deepEqual(data.syncStatus.schwabImport, { lastImportAt: "2026-11-20T01:01:00.000Z", ageDays: 20, stale: true,
+    lastProblem: { status: "interrupted", startedAt: "2026-12-09T01:00:00Z", error: null, wroteNothing: true } });
   const firestore = fake.calls.filter((c) => c.url.includes("firestore"));
   assert.ok(firestore.every((c) => c.method === "GET" || /:(runQuery|batchGet)$/.test(c.url)));
   assert.ok(firestore.every((c) => !c.url.includes("/users/") || c.url.includes("/users/user-1")));

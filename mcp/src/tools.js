@@ -11,7 +11,7 @@ import {
   symbolKey,
 } from "./portfolio.js";
 import { symbolVariants } from "../../web/symbol-aliases.mjs";
-import { schwabImportFreshness } from "../../web/import-freshness.mjs";
+import { schwabImportFreshness, latestImportProblem } from "../../web/import-freshness.mjs";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "格式為 YYYY-MM-DD");
@@ -74,7 +74,10 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
       const { db, snap, names } = await loadSnapshot(date);
       if (!snap) return fail(date ? `${date} 沒有資產快照` : NO_SNAPSHOT);
       const [syncStatus, runs] = await Promise.all([db.syncStatus(), db.importRuns("schwab-json").catch(() => null)]);
-      const schwabImport = runs ? schwabImportFreshness({ runs }, now()) : { lastImportAt: null, ageDays: null, stale: null, error: "讀不到匯入紀錄" };
+      const problem = runs ? latestImportProblem(runs) : null;
+      const schwabImport = runs
+        ? { ...schwabImportFreshness({ runs }, now()), ...(problem ? { lastProblem: problem } : {}) }
+        : { lastImportAt: null, ageDays: null, stale: null, error: "讀不到匯入紀錄" };
       return json({ ...portfolioSummary(snap, names, now()), syncStatus: { ...syncStatus, schwabImport } });
     }),
   );

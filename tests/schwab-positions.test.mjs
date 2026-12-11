@@ -123,3 +123,12 @@ test("short leveraged ETF counts as negative exposure to its underlying", () => 
   const nvda = out.find((u) => u.underlying === "NVDA");
   assert.equal(nvda.effectiveTwd, 800);
 });
+
+test("latest unfinished Schwab import is reported with its reason", async () => {
+  const { latestImportProblem } = await import("../web/import-freshness.mjs");
+  const ok = { source: "schwab-json", status: "completed", startedAt: "2026-12-01T00:00:00Z", endedAt: "2026-12-01T00:01:00Z" };
+  assert.equal(latestImportProblem([ok]), null);
+  const failed = { source: "schwab-json", status: "interrupted", startedAt: "2026-12-11T12:00:00Z", error: "匯入紀錄與既有成交 ID 衝突（O 2025-11-14）" };
+  assert.deepEqual(latestImportProblem([ok, failed]), { status: "interrupted", startedAt: failed.startedAt, error: failed.error, wroteNothing: true });
+  assert.equal(latestImportProblem([failed, { ...ok, startedAt: "2026-12-12T00:00:00Z", endedAt: "2026-12-12T00:01:00Z" }]), null);
+});

@@ -162,7 +162,7 @@ export class FirestoreReader {
   async importRuns(source) {
     const structuredQuery = {
       from: [{ collectionId: "importRuns" }],
-      select: { fields: ["source", "status", "startedAt", "endedAt"].map((fieldPath) => ({ fieldPath })) },
+      select: { fields: ["source", "status", "startedAt", "endedAt", "error", "audit"].map((fieldPath) => ({ fieldPath })) },
       where: { fieldFilter: { field: { fieldPath: "source" }, op: "EQUAL", value: { stringValue: source } } },
     };
     const rows = await this.#call(`${this.base}/${this.userPath()}:runQuery`, {

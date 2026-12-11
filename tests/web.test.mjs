@@ -169,6 +169,7 @@ test("import history preserves interruption and refuses run when log creation fa
     run: async progress => { await progress(2, 4); throw Error("network"); } }), /network/);
   assert.equal(log.at(-1).status, "interrupted");
   assert.equal(log.at(-1).confirmed, 2);
+  assert.equal(log.at(-1).error, "network");
   await assert.rejects(recordImport({ metadata: {}, create: async () => { throw Error("denied"); },
     update: async () => {}, run: async () => assert.fail("must not write") }), /denied/);
 });

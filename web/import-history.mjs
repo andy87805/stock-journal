@@ -9,7 +9,9 @@ export async function recordImport({ create, update, run, metadata, now = () => 
       await update({ confirmed, totalWrites: total });
     }, async audit => update({ audit }));
   } catch (error) {
-    try { await update({ status: "interrupted", confirmed, endedAt: now() }); } catch { /* stale running status stays visible */ }
+    // 失敗原因只存訊息文字（程式產生，不含匯出檔內容），匯入紀錄頁與連接器才看得到為什麼沒匯進去
+    const reason = String(error?.message || error || "").slice(0, 300);
+    try { await update({ status: "interrupted", confirmed, endedAt: now(), error: reason }); } catch { /* stale running status stays visible */ }
     throw error;
   }
   try {

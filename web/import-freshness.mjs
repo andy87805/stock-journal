@@ -9,6 +9,17 @@ const time = (v) => {
 };
 
 // runs：importRuns（source、status、startedAt、endedAt）；trades：可選，舊版匯入沒有 importRuns 時用 syncedAt 補。
+// 最近一次沒有完成的嘉信匯入（比最後一次成功還新才算），給連接器回報「為什麼沒匯進去」。
+export function latestImportProblem(runs = []) {
+  const done = runs.filter((r) => r.source === "schwab-json" && r.status === "completed")
+    .map((r) => String(r.endedAt ?? r.startedAt ?? "")).sort().at(-1) || "";
+  const failed = runs.filter((r) => r.source === "schwab-json" && !["completed", "undone"].includes(r.status) &&
+    String(r.startedAt ?? "") > done).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))).at(-1);
+  if (!failed) return null;
+  return { status: failed.status, startedAt: failed.startedAt ?? null, error: failed.error ?? null,
+    wroteNothing: failed.status === "interrupted" && !failed.audit };
+}
+
 export function schwabImportFreshness({ runs = [], trades = [] } = {}, now = new Date()) {
   const times = [
     ...runs.filter((r) => r.source === "schwab-json" && r.status === "completed").map((r) => time(r.endedAt ?? r.startedAt)),

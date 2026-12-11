@@ -252,6 +252,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       '"Cash & Cash Investments","--","--","--","--","--","$1,234.56","--","--","--","--","--","--","--","Cash and Money Market",',
       '"Positions Total","","--","--","--","--","$1,622.56","--","--","--","--","--","--","--","--",'].join("\n");
     await page.evaluate((text) => handleSchwabFile(new File([text], "positions.csv")), positionsCsv);
+    // 監聽觸發的整頁重繪不能把預覽（與之後的進度、錯誤訊息）清掉
+    await page.evaluate(() => render());
     let importText = await page.locator("#importPanel").innerText();
     assert.match(importText, /美東 2026-12-11 05:27 匯出 · 2 檔 · 現金 \$1,234\.56/);
     assert.match(importText, /保留 94\.5313%/);
