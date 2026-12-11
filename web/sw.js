@@ -1,5 +1,5 @@
 // 快取名稱改動會觸發重新安裝並清掉舊快取。改了 app 殼層的快取策略時記得換版號。
-const CACHE = "stock-journal-v28";
+const CACHE = "stock-journal-v29";
 
 // 每次部署都會變的檔案：一律先走網路，離線才回退快取。
 // 之前這些是 cache-first，導致改版後使用者永遠看到舊版（sw.js 沒變就不會重新安裝，
@@ -86,8 +86,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // cache: "no-cache"：一律向伺服器確認（有 ETag 時只回 304），不讓瀏覽器的 HTTP 快取在部署後還吐舊版 10 分鐘
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: "no-cache" })
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
