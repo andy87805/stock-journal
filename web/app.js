@@ -1893,8 +1893,29 @@ function rollText(node, from, to) {
   setTimeout(() => { if (node.isConnected && node.contains(roll)) node.textContent = to; }, ROLL_MS);
 }
 
+// 卡片數字放不下時逐級縮小字級：數字寬度取決於使用者電腦上的等寬字型，CSS 預估不準，
+// 用實際量到的寬度判斷才不會把最後一位切掉
+function fitStatValues(root) {
+  for (const value of root.querySelectorAll(".stat .value")) {
+    value.style.fontSize = "";
+    const lines = [...value.children];
+    if (!lines.length || !value.clientWidth) continue;
+    let size = parseFloat(getComputedStyle(value).fontSize);
+    while (size > 12 && lines.some((line) => line.scrollWidth > value.clientWidth + 0.5)) {
+      size -= 1;
+      value.style.fontSize = size + "px";
+    }
+  }
+}
+let fitTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => { const view = document.getElementById("view"); if (view) fitStatValues(view); }, 120);
+});
+
 const rollMemory = new Map();
 function enhanceView(view, route, routeChanged) {
+  fitStatValues(view);
   const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   if (routeChanged && !reduce) {
     [...view.querySelectorAll(".stat, .box, .flash")].forEach((n, i) => n.style.setProperty("--i", i));

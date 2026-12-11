@@ -1093,3 +1093,5 @@ label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 1
   .step-btn, .toast { transition: none; animation: none; }
   .step-btn:active, .step-btn.tap { transform: none; }
 }
+/* 縮到最小字級仍放不下時（極窄的卡片），以「…」收尾而不是直接切掉半個數字 */
+.stat .value > div { overflow: hidden; text-overflow: ellipsis; }
