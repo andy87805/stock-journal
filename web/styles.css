@@ -183,6 +183,24 @@ a:hover {
   border-bottom-color: #fd8c73;
 }
 
+.tabnav-more {
+  margin-left: auto;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tabnav-more::after { content: " ▾"; font-size: 11px; }
+.tabnav-more[aria-expanded="true"]::after { content: " ▴"; }
+.tabnav-more.has-active { color: var(--fg); font-weight: 600; }
+.tabnav-secondary { background: var(--canvas-subtle); }
+.tabnav-secondary a { font-size: 13px; padding: 8px 10px; }
+
 /* layout */
 
 main {
@@ -881,17 +899,6 @@ body {
   background-image: radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--accent) 5%, transparent), transparent 650px);
 }
 main { max-width: 1080px; padding-top: 24px; }
-.portfolio-intro { position: relative; overflow: hidden; padding: 26px 28px; margin-bottom: 24px;
-  border: 1px solid var(--border); border-radius: 16px;
-  background: linear-gradient(115deg, var(--canvas-subtle), var(--canvas)); }
-.portfolio-kicker { color: var(--accent); font: 600 10px/1.5 ui-monospace, monospace; letter-spacing: .18em; }
-.portfolio-intro h1 { position: relative; z-index: 1; font-size: clamp(21px, 3vw, 30px); letter-spacing: -.04em; margin: 12px 0 8px; }
-.portfolio-intro p { position: relative; z-index: 1; margin: 0; color: var(--fg-muted); font-size: 13px; max-width: 75%; }
-.portfolio-art { position: absolute; right: 24px; top: 20px; bottom: 20px; width: 180px;
-  display: flex; align-items: center; gap: 10px; opacity: .12; transform: rotate(-12deg); pointer-events: none; }
-.portfolio-art span { position: relative; flex: 1; height: calc(22px + var(--bar) * 6px); background: var(--accent); border-radius: 3px; }
-.portfolio-art span::after { content: ""; position: absolute; top: -12px; bottom: -12px; left: calc(50% - 1px); width: 2px; background: inherit; }
-.portfolio-art span:nth-child(3n) { background: var(--success); }
 .box, .stat { border-radius: 12px; box-shadow: 0 3px 14px color-mix(in srgb, var(--fg) 3%, transparent); }
 .stat { position: relative; padding: 18px; overflow: hidden; min-width: 0;
   background: linear-gradient(145deg, var(--canvas), var(--canvas-subtle));
@@ -914,9 +921,6 @@ main { max-width: 1080px; padding-top: 24px; }
 }
 @media (max-width: 600px) {
   main { padding-top: 16px; }
-  .portfolio-intro { padding: 20px; margin-bottom: 16px; }
-  .portfolio-intro p { max-width: 90%; }
-  .portfolio-art { right: -38px; opacity: .08; }
   .stat-grid { gap: 10px; }
   .stat { padding: 14px; }
   .stat .value { font-size: 19px; }
@@ -924,4 +928,11 @@ main { max-width: 1080px; padding-top: 24px; }
 @media (prefers-reduced-motion: reduce) {
   .stat, .btn, .tabnav a, .box-row { transition: none; }
   .stat:hover, .btn:active { transform: none; }
+}
+
+/* 主分頁只剩六個，窄螢幕縮小間距讓「更多」完整露出，不需要右緣淡出 */
+#tabnav { mask-image: none; -webkit-mask-image: none; }
+@media (max-width: 420px) {
+  #tabnav { gap: 0; padding: 0 4px; }
+  #tabnav a, .tabnav-more { padding: 10px 9px; }
 }

@@ -1801,13 +1801,6 @@ function viewDashboard() {
   const positions = allPositions().filter(inMarket);
   const lots = allRealized().filter(inMarket);
   const frag = document.createDocumentFragment();
-  frag.appendChild(el("section", { class: "portfolio-intro", "aria-label": "投資總覽" }, [
-    el("div", { class: "portfolio-kicker", text: "PORTFOLIO / OVERVIEW" }),
-    el("h1", { text: "讓每一筆投資，都有脈絡。" }),
-    el("p", { text: "看清持倉、追蹤損益，累積屬於自己的投資紀錄。" }),
-    el("div", { class: "portfolio-art", "aria-hidden": "true" },
-      Array.from({ length: 9 }, (_, i) => el("span", { style: "--bar:" + i }))),
-  ]));
   frag.appendChild(marketBar());
   if (state.trades.some((t) => t.broker === "schwab")) {
     const fresh = schwabImportFreshness({ runs: state.importRuns, trades: state.trades });
@@ -3754,6 +3747,29 @@ document.addEventListener("focusout", () => {
   }, 150);
 });
 
+// 次要分頁收在「更多」：目前頁面在裡面時自動展開，讓人看得到自己在哪一頁。
+let moreNavOpen = false;
+function syncMoreNav(route) {
+  const more = document.getElementById("moreNav");
+  const button = document.getElementById("tabnavMore");
+  if (!more || !button) return;
+  const inMore = !!more.querySelector(`a[data-route="${route}"]`);
+  const open = moreNavOpen || inMore;
+  more.classList.toggle("hidden", !open);
+  button.setAttribute("aria-expanded", String(open));
+  button.classList.toggle("has-active", inMore);
+}
+document.getElementById("tabnavMore")?.addEventListener("click", () => {
+  const more = document.getElementById("moreNav");
+  const inMore = !!more?.querySelector("a.active");
+  // 目前頁就在「更多」裡時不收合，不然使用者會找不到自己在哪
+  moreNavOpen = inMore ? true : !moreNavOpen;
+  syncMoreNav(currentRoute());
+});
+document.getElementById("moreNav")?.addEventListener("click", (e) => {
+  if (e.target.closest("a")) moreNavOpen = false;
+});
+
 function render() {
   if (!state.ready) return;
   pendingRender = false;
@@ -3761,6 +3777,7 @@ function render() {
   for (const a of document.querySelectorAll(".tabnav a")) {
     a.classList.toggle("active", a.dataset.route === route);
   }
+  syncMoreNav(route);
   const view = document.getElementById("view");
   try {
     const routeChanged = view.dataset.route !== route;

@@ -38,9 +38,6 @@ jobs:
             shioaji_key_secret: SHIOAJI_API_KEY
             shioaji_secret_secret: SHIOAJI_API_SECRET
             recipient_secret: RECIPIENT_EMAIL
-            schwab_id_secret: SCHWAB_CLIENT_ID
-            schwab_secret_secret: SCHWAB_CLIENT_SECRET
-            schwab_token_secret: SCHWAB_REFRESH_TOKEN
           # 第二個使用者。對應的 secret 沒設定的話整個 matrix 項目會自己跳過，
           # 不會每次執行都固定失敗（久了就會習慣性忽略失敗通知）。
           - name: partner
@@ -48,9 +45,6 @@ jobs:
             shioaji_key_secret: SHIOAJI_API_KEY_PARTNER
             shioaji_secret_secret: SHIOAJI_API_SECRET_PARTNER
             recipient_secret: RECIPIENT_EMAIL_PARTNER
-            schwab_id_secret: SCHWAB_CLIENT_ID_PARTNER
-            schwab_secret_secret: SCHWAB_CLIENT_SECRET_PARTNER
-            schwab_token_secret: SCHWAB_REFRESH_TOKEN_PARTNER
     env:
       FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
       # 決定這一輪要把資料寫進誰的 users/{uid} 底下。沒設定時同步腳本會直接失敗，
@@ -58,9 +52,6 @@ jobs:
       SYNC_USER_UID: ${{ secrets[matrix.uid_secret] }}
       SHIOAJI_API_KEY: ${{ secrets[matrix.shioaji_key_secret] }}
       SHIOAJI_API_SECRET: ${{ secrets[matrix.shioaji_secret_secret] }}
-      SCHWAB_CLIENT_ID: ${{ secrets[matrix.schwab_id_secret] }}
-      SCHWAB_CLIENT_SECRET: ${{ secrets[matrix.schwab_secret_secret] }}
-      SCHWAB_REFRESH_TOKEN: ${{ secrets[matrix.schwab_token_secret] }}
       SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
       GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
       RECIPIENT_EMAIL: ${{ secrets[matrix.recipient_secret] }}
@@ -91,22 +82,13 @@ jobs:
         continue-on-error: true
         run: python sync/shioaji_sync.py
 
-      # Schwab 暫緩中（開發者平台 2FA 只收美國門號），沒設 secret 就整步跳過，
-      # 否則每次執行都會固定失敗，久了就會習慣性忽略失敗通知
-      - name: Sync Schwab (美股)
-        id: schwab
-        if: steps.gate.outputs.configured == 'true' && env.SCHWAB_CLIENT_ID != ''
-        continue-on-error: true
-        run: python sync/schwab_sync.py
-
       # 前面幾步都設了 continue-on-error，job 本身不會因此變紅
       # 這一步手動檢查有沒有任一步失敗，有的話讓 job 失敗
       # 好處：GitHub 內建的失敗通知信才會正常觸發
       - name: Check for failures
         if: always()
         run: |
-          if [ "${{ steps.shioaji.outcome }}" = "failure" ] || \
-             [ "${{ steps.schwab.outcome }}" = "failure" ]; then
+          if [ "${{ steps.shioaji.outcome }}" = "failure" ]; then
             echo "${{ matrix.name }} 至少一支同步腳本失敗，詳見上方對應步驟的 log"
             exit 1
           fi

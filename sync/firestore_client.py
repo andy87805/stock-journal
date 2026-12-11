@@ -1,5 +1,5 @@
 """
-共用 Firestore 存取層。broker 同步腳本 (shioaji_sync.py / schwab_sync.py / calendar_sync.py)
+共用 Firestore 存取層。同步腳本 (shioaji_sync.py / calendar_sync.py / quotes_sync.py …)
 都透過這裡的函式寫入資料，確保 document ID 產生規則與 SCHEMA.md 一致。
 
 資料分成兩種，函式的第一個參數會標明是哪一種：

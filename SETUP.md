@@ -66,15 +66,10 @@ PWA 放在公開網址上，所以**不能再用匿名登入**（任何人拿到
 
 ---
 
-## 4. Schwab（美股）：暫緩
+## 4. 嘉信（美股）：手動匯入
 
-Schwab Developer Portal 的 2FA 只收**美國門號**，目前沒有，所以：
-
-- `SCHWAB_CLIENT_ID` / `SCHWAB_CLIENT_SECRET` / `SCHWAB_REFRESH_TOKEN` **沒有設定**
-- `sync-data.yml` 裡的 Schwab 那一步會失敗，這是預期中的，不是壞掉
-- 台股（Shioaji）和行事曆同步不受影響，它們各自 `continue-on-error`
-
-拿到美國門號之後再回頭做 `sync/schwab_auth.py` 那套流程（Redirect URI 用 `https://127.0.0.1:8182`，需要先自簽憑證）。另外注意 Schwab 的 refresh token 效期只有 7 天，屆時要考慮這個手動更新成本划不划算。
+Schwab Developer Portal 的 2FA 只收**美國門號**，API 同步已移除（舊的 `schwab_sync.py`／`schwab_auth.py` 留在 git 歷史，日後有門號可再取回）。
+美股資料改由嘉信網站匯出交易紀錄 JSON，在 App「匯入」頁匯入；重複匯入不會產生重複資料。超過 14 天沒有匯入時，總覽、提醒信與 Claude 連接器會提醒。
 
 ---
 
@@ -91,11 +86,8 @@ Repo → **Settings → Secrets and variables → Actions**。
 | `SENDER_EMAIL` | 已設定 | 提醒信寄件者 |
 | `GMAIL_APP_PASSWORD` | 已設定 | Gmail 應用程式密碼（非登入密碼） |
 | `RECIPIENT_EMAIL` | 已設定 | 提醒信收件者 |
-| `SCHWAB_CLIENT_ID` | 未設定（暫緩） | 等美國門號 |
-| `SCHWAB_CLIENT_SECRET` | 未設定（暫緩） | 等美國門號 |
-| `SCHWAB_REFRESH_TOKEN` | 未設定（暫緩） | 等美國門號 |
 
-可以刪除的舊 Secret：`GOOGLE_SERVICE_INFO_PLIST`、`APPLE_ID`、`DEVICE_UDID`、`FASTLANE_SESSION`（如果當初有設）。
+可以刪除的舊 Secret：`SCHWAB_CLIENT_ID`、`SCHWAB_CLIENT_SECRET`、`SCHWAB_REFRESH_TOKEN`（含 `_PARTNER`）、`GOOGLE_SERVICE_INFO_PLIST`、`APPLE_ID`、`DEVICE_UDID`、`FASTLANE_SESSION`（如果當初有設）。
 
 ---
 

@@ -176,6 +176,16 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.match(await page.locator("#view").innerText(), /已儲存/);
     assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.twdSource, fakeWrites.at(-1).value.balances]),
       ["users/synthetic/settings/cashBalance", "sinopac", { TWD: null, USD: 12 }]);
+    // 分頁：次要分頁收在「更多」，目前頁在裡面時自動展開
+    await page.evaluate(() => { location.hash = "#/"; render(); });
+    assert.equal(await page.locator("#moreNav").isHidden(), true);
+    await page.getByRole("button", { name: "更多" }).click();
+    assert.equal(await page.locator("#moreNav").isVisible(), true);
+    await page.evaluate(() => { location.hash = "#/options"; render(); });
+    assert.equal(await page.getByRole("button", { name: "更多" }).getAttribute("aria-expanded"), "true");
+    assert.equal(await page.locator('#moreNav a.active').innerText(), "選擇權");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await page.evaluate(() => { location.hash = "#/cashflows"; render(); });
     // 監聽觸發的重繪：欄位輸入中先延後，離開欄位後才重繪
     await page.getByLabel("USD 淨現金餘額").fill("99");
     await page.getByLabel("USD 淨現金餘額").focus();
