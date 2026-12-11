@@ -1,6 +1,11 @@
 // 產業分類。App 的曝險頁與 MCP 連接器（mcp/）共用同一份，改這裡兩邊一起生效。
 // key 一律用字串：像 "0050" 這種前導零的代號寫成數字會被當成八進位字面值，
 // 在 module 的 strict mode 下會直接 SyntaxError。
+// 產業：手動對照表優先，其次是同步腳本寫進共用 symbols 的自動分類（TWSE 產業別／Finnhub），都沒有才是「未分類」。
+export function resolveSector(symbol, autoSector) {
+  return SECTORS[symbol] || autoSector || "未分類";
+}
+
 export const SECTORS = {
   "2330": "半導體",
   "2303": "半導體",

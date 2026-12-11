@@ -66,7 +66,7 @@ export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID, importRun
       const names = { "TW:2330": "台積電", "TW:0050": "元大台灣50" };
       return json(JSON.parse(init.body).documents.map((d) => {
         const key = d.split("/").pop();
-        return names[key] && !d.includes("/users/") ? { found: { name: d, fields: encFields({ name: names[key] }) } } : { missing: d };
+        return names[key] && !d.includes("/users/") ? { found: { name: d, fields: encFields({ name: names[key], ...(key === "TW:2330" ? { sector: "半導體" } : {}) }) } } : { missing: d };
       }));
     }
     const m = url.match(/\/users\/[^/]+\/(\w+)\/([^/?]+)$/);

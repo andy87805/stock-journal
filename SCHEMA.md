@@ -198,6 +198,11 @@ document ID = `sinopac_{status}_{symbol}_{tradeDate}_{key}`，`key` 取 `dseq`�
 | source | string | `"sinopac"` \| `"manual"` |
 | updatedAt | string | ISO8601 |
 
+## collection: `symbols`
+
+共用，document ID 為 `{market}:{symbol}`（斜線換成 `-`）。`name`、`source`、`updatedAt`；產業分類另有 `sector`、`sectorSource`（twse｜finnhub）、`sectorUpdatedAt`。
+台股產業取 TWSE 上市公司基本資料的產業別（00 開頭標為 ETF），美股取 Finnhub `finnhubIndustry`，只補 `web/sectors.mjs` 手動表沒列的代號；抓不到就不寫，顯示「未分類」。
+
 ## collection: `options`
 選擇權合約。資料來自 Schwab 網站匯出的 JSON（API 走不通，見 SETUP.md）。
 document ID = `schwab_{underlying}_{expiry}_{strike}_{kind}`。
@@ -319,7 +324,7 @@ document ID = broker 名稱（`"sinopac"` / `"schwab"` / `"calendar"`）。
 
 - Python 端：Firebase Admin SDK + 服務帳戶（`FIREBASE_SERVICE_ACCOUNT`，接受 base64 或原始 JSON），完全繞過 Security Rules
 - PWA 端：Firebase Auth Email/Password，可自行註冊；擁有者或已驗證信箱且列於 allowlist 的帳號才能使用。個人集合位於 users/{uid}，僅本人可讀寫；市場行情為共用唯讀資料。
-- MCP 連接器（`mcp/`）：不用服務帳戶。OAuth 授權時以使用者本人的 Firebase refresh token 換 ID token 讀 Firestore，照樣受 Security Rules 限制；只讀 `assetSnapshots`、`syncMeta`、`symbols`，沒有寫入路徑。
+- MCP 連接器（`mcp/`）：不用服務帳戶。OAuth 授權時以使用者本人的 Firebase refresh token 換 ID token 讀 Firestore，照樣受 Security Rules 限制；只讀 `assetSnapshots`、`syncMeta`、`symbols`、`importRuns`（嘉信匯入時間），沒有寫入路徑。
 
 ## 2026-09-17 目前版本補充（優先於下方舊版快照說明）
 

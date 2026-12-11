@@ -35,7 +35,7 @@ import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
 import { exposureView } from "./exposure-view.mjs";
 import { pnlView } from "./pnl-view.mjs";
-import { SECTORS, isEtf } from "./sectors.mjs";
+import { isEtf, resolveSector } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
 import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
@@ -231,7 +231,8 @@ const sumTwd = (byCurrency) => {
   return total;
 };
 
-const sectorOf = (symbol) => SECTORS[symbol] || "未分類";
+const sectorOf = (symbol, market = "TW") => resolveSector(symbol,
+  symbolVariants(market, symbol).map((v) => state.symbols[symbolKey(market, v)]?.sector).find(Boolean));
 
 const positionKey = (t) => `${t.market}:${t.symbol}`;
 
@@ -2796,7 +2797,7 @@ function viewExposure() {
   for (const p of positions) {
     if (!merged && p.currency !== currency) continue;
     const value = merged ? toTwd(exposureValue(p), p.currency) : exposureValue(p);
-    const name = mode === "sector" ? sectorOf(p.symbol) : p.symbol;
+    const name = mode === "sector" ? sectorOf(p.symbol, p.market) : p.symbol;
     totals.set(name, (totals.get(name) || 0) + value);
   }
 

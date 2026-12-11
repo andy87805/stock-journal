@@ -180,3 +180,19 @@ test("aliased spellings of one security merge, keeping whichever name exists", (
   assert.equal(rows[0].shares, 10);
   assert.equal(rows[0].name, "Berkshire Hathaway Class B");
 });
+
+test("sectors: manual table wins, synced sector fills the rest", () => {
+  const names = Object.defineProperty({ "US:ZZZ": "Zed Corp" }, "sectors",
+    { value: { "US:ZZZ": "Banking", "TW:2330": "不應覆蓋手動" } });
+  const snap = snapshot("2026-12-10", [H("2330", "TW", "TWD", "sinopac", 1, 1, 1), H("ZZZ", "US", "USD", "schwab", 1, 1, 1), H("QQQQ", "US", "USD", "schwab", 1, 1, 1)]);
+  const by = Object.fromEntries(buildHoldings(snap, names).map((h) => [h.symbol, h.sector]));
+  assert.deepEqual(by, { "2330": "半導體", ZZZ: "Banking", QQQQ: "未分類" });
+});
+
+test("symbolNames also returns shared sectors without changing the name map", async () => {
+  const { fetchImpl } = fakeGoogle();
+  const db = new FirestoreReader({ projectId: "p", idToken: "t", uid: UID, fetchImpl });
+  const names = await db.symbolNames(["TW:2330", "TW:0050"]);
+  assert.deepEqual({ ...names }, { "TW:2330": "台積電", "TW:0050": "元大台灣50" });
+  assert.deepEqual(names.sectors, { "TW:2330": "半導體" });
+});

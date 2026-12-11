@@ -1,7 +1,7 @@
 // 純計算，不碰網路：把 assetSnapshots 的一份快照整理成持股、曝險與週變化。
 // 快照本身由 sync/snapshot_sync.py 用 App 同一套估值引擎算好，這裡只做分組與比例，
 // 不重算成本或損益，避免連接器跟 App 顯示的數字對不起來。
-import { SECTORS, isEtf } from "../../web/sectors.mjs";
+import { isEtf, resolveSector } from "../../web/sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "../../web/symbol-aliases.mjs";
 
 const DAY_MS = 86400000;
@@ -9,7 +9,9 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const round = (v, digits = 2) => (v === null ? null : Math.round(v * 10 ** digits) / 10 ** digits);
 const pct = (part, whole) => (part === null || !whole ? null : round((part / whole) * 100));
 
-export const sectorOf = (symbol) => SECTORS[symbol] || "未分類";
+// names.sectors：symbolNames() 一併帶回的自動產業分類（key 同名稱）。
+export const sectorOf = (symbol, market = "TW", names = {}) =>
+  resolveSector(symbol, symbolVariants(market, symbol).map((v) => names.sectors?.[symbolKey(market, v)]).find(Boolean));
 export const symbolKey = (market, symbol) => `${market}:${String(symbol ?? "").replace(/\//g, "-")}`;
 
 // 與 sync/value_snapshot.mjs 相同的換算規則：只有 TWD 與有匯率的 USD 能換算，其他一律 null。
@@ -50,7 +52,7 @@ export function buildHoldings(snapshot, names = {}) {
       market: first.market,
       currency: first.currency,
       brokers: [...new Set(list.map((h) => h.broker).filter(Boolean))],
-      sector: sectorOf(first.symbol),
+      sector: sectorOf(first.symbol, first.market, names),
       // App 的 isEtf 只認得少數美股 ETF；嘉信匯入的名稱多半帶 "ETF"，用來補判斷。
       assetClass: isEtf(first.symbol, first.market) || /ETF\b/i.test(name || "") ? "ETF" : "個股",
       shares: round(sumOrNull(list.map((h) => num(h.shares))), 6),

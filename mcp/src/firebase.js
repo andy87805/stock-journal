@@ -129,19 +129,24 @@ export class FirestoreReader {
   }
 
   // 代號名稱：個人 users/{uid}/symbols 優先，其次共用 symbols，跟 App 的 symbolName() 一樣。
+  // 產業只看共用 symbols（同步腳本寫入的自動分類），以 Object.defineProperty 掛在不可列舉的 sectors 上，
+  // 讓只要名稱的呼叫端照舊拿一個「key → 名稱」的物件。
   async symbolNames(keys) {
-    if (!keys.length) return {};
+    if (!keys.length) return Object.defineProperty({}, "sectors", { value: {} });
     const docs = keys.flatMap((k) => [`${this.root}/users/${this.uid}/symbols/${k}`, `${this.root}/symbols/${k}`]);
     const rows = await this.#call(`${this.base}:batchGet`, { method: "POST", body: JSON.stringify({ documents: docs }) });
     const personal = {};
     const shared = {};
+    const sectors = {};
     for (const r of rows || []) {
       if (!r.found) continue;
-      const name = decodeFields(r.found.fields).name;
+      const { name, sector } = decodeFields(r.found.fields);
+      const isPersonal = r.found.name.includes(`/users/${this.uid}/`);
+      if (sector && !isPersonal) sectors[docId(r.found.name)] = sector;
       if (!name) continue;
-      (r.found.name.includes(`/users/${this.uid}/`) ? personal : shared)[docId(r.found.name)] = name;
+      (isPersonal ? personal : shared)[docId(r.found.name)] = name;
     }
-    return { ...shared, ...personal };
+    return Object.defineProperty({ ...shared, ...personal }, "sectors", { value: sectors });
   }
 
   async syncStatus() {

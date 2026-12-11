@@ -159,3 +159,16 @@ class CalendarTests(unittest.TestCase):
         ]
         held = held_for_user(trades, [{"symbol": "2330", "market": "TW", "shares": 1000}, {"symbol": "2603", "market": "TW", "shares": 0}])
         self.assertEqual(held, {("US", "BRK/B"), ("TW", "2330")})
+
+
+class SectorTests(unittest.TestCase):
+    def test_tw_sector_accepts_codes_and_names(self):
+        tree = ast.parse((ROOT / "sync/symbols_sync.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TW_INDUSTRY")
+        ns = functions("sync/symbols_sync.py", {"tw_sector"})
+        ns["TW_INDUSTRY"] = ast.literal_eval(node.value)
+        self.assertEqual(ns["tw_sector"]("24"), "半導體")
+        self.assertEqual(ns["tw_sector"]("2"), "食品")
+        self.assertEqual(ns["tw_sector"]("半導體業"), "半導體")
+        self.assertIsNone(ns["tw_sector"](""))
+        self.assertIsNone(ns["tw_sector"]("99"))
