@@ -129,6 +129,11 @@ jobs:
 
       - run: pip install -r sync/requirements.txt
 
+      # 行事曆、報價用 App 的記帳引擎判斷目前持股；快照也用同一個引擎
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Sync Calendar (除權息/財報日)
         id: calendar
         continue-on-error: true
@@ -151,10 +156,6 @@ jobs:
         id: fx
         continue-on-error: true
         run: python sync/fx_sync.py
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
 
       - name: Save daily asset snapshot
         id: snapshot

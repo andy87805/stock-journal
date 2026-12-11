@@ -68,10 +68,19 @@ def fetch_finnhub(symbol: str, api_key: str):
 def collect_us_symbols(db):
     """現價是共用資料，要涵蓋所有使用者的持股，不然另一個人的部位會顯示未估值。
 
+    只抓目前仍持有的代號（held_symbols 用 App 的記帳引擎判斷）；算不出來時退回
+    「交易紀錄出現過的所有代號」，寧可多抓不要漏抓。
+
     忽略清單是各自的：A 刪掉某一檔，不該讓還持有它的 B 也沒有現價可用。
     所以只有「所有人都忽略」的代號才真的跳過。
     """
     from firestore_client import all_user_roots
+    from held_symbols import held_symbols_all_users
+
+    held = held_symbols_all_users(db)
+    if held is not None:
+        return sorted(symbol for market, symbol in held if market == MARKET)
+    print("[quotes_sync] 無法判斷目前持股，改抓所有交易過的代號")
 
     symbols = set()
     for root in all_user_roots(db):

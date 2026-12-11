@@ -15,9 +15,11 @@ import requests
 
 BROKER = "calendar"
 
-# TWSE 開放資料的確切路徑偶爾會變動，使用前請對照 https://openapi.twse.com.tw/ 最新清單確認這條路徑還有效，
-# 以及下面猜測的欄位名稱（公司代號／除權除息交易日）是否與實際回傳一致。
-TWSE_EX_DIVIDEND_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap45_L"
+# 「上市股票除權除息預告表」（TWSE OpenAPI swagger 的 TWT48U_ALL）。
+# 先前用的 t187ap45_L 是「上市公司股利分派情形」，沒有除權除息日欄位，所以從來沒寫入過台股事件。
+# 欄位名稱取自 swagger（Code、Date；Exdividend 是「權／息」類別不是日期），尚未用實際回應核對日期格式；
+# 有資料卻一筆都解析不出來時會回報錯誤，不會默默當成沒有事件。
+TWSE_EX_DIVIDEND_URL = "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL"
 FINNHUB_EARNINGS_URL = "https://finnhub.io/api/v1/calendar/earnings"
 
 
@@ -30,7 +32,13 @@ def normalize_date(raw):
     """
     if not raw:
         return None
-    s = str(raw).strip().replace("/", "").replace("-", "")
+    s = str(raw).strip()
+    if "年" in s:  # 115年09月15日
+        parts = [x for x in s.replace("年", " ").replace("月", " ").replace("日", " ").split() if x.isdigit()]
+        if len(parts) != 3:
+            return None
+        s = f"{int(parts[0]):03d}{int(parts[1]):02d}{int(parts[2]):02d}"
+    s = s.replace("/", "").replace("-", "")
     if not s.isdigit():
         return None
     if len(s) == 8:
@@ -55,8 +63,17 @@ def generate_dry_run_events():
 
 
 def collect_symbols(db):
-    """行事曆是共用資料，要涵蓋所有使用者的持股，不然另一個人的除權息日不會出現。"""
+    """行事曆是共用資料，要涵蓋所有使用者的持股，不然另一個人的除權息日不會出現。
+
+    只抓目前仍持有的代號；算不出來時退回所有交易過的代號。
+    """
     from firestore_client import scan_all_users
+    from held_symbols import held_symbols_all_users
+
+    held = held_symbols_all_users(db)
+    if held is not None:
+        return ({s for m, s in held if m == "TW"}, {s for m, s in held if m == "US"})
+    print("[calendar_sync] 無法判斷目前持股，改抓所有交易過的代號")
 
     tw_symbols, us_symbols = set(), set()
     buckets = {"TW": tw_symbols, "US": us_symbols}
@@ -77,9 +94,12 @@ def fetch_tw_ex_dividend_events(tw_symbols):
     raw = resp.json()
 
     events = []
+    parsed = 0
     for row in raw:
-        symbol = row.get("公司代號") or row.get("Code")
-        ex_date = normalize_date(row.get("除權除息交易日") or row.get("ExDividendTradingDate"))
+        symbol = str(row.get("Code") or row.get("股票代號") or row.get("公司代號") or "").strip()
+        ex_date = normalize_date(row.get("Date") or row.get("除權除息日期") or row.get("除權除息交易日"))
+        if symbol and ex_date:
+            parsed += 1
         if symbol not in tw_symbols or not ex_date:
             continue
         events.append(
@@ -90,23 +110,31 @@ def fetch_tw_ex_dividend_events(tw_symbols):
                 "eventDate": ex_date,
             }
         )
+    if raw and not parsed:
+        raise RuntimeError("TWSE 除權除息預告表欄位格式不符，需更新解析")
     return events
 
 
 def fetch_us_earnings_events(us_symbols, api_key):
     if not us_symbols or not api_key:
-        return []
+        return [], []
     today = datetime.now(timezone.utc).date()
     end = today + timedelta(days=30)
     events = []
-    for symbol in us_symbols:
-        resp = requests.get(
-            FINNHUB_EARNINGS_URL,
-            params={"from": today.isoformat(), "to": end.isoformat(), "symbol": symbol, "token": api_key},
-            timeout=30,
-        )
-        resp.raise_for_status()
-        raw = resp.json()
+    failed = []
+    for symbol in sorted(us_symbols):
+        # 單檔失敗（查無代號、暫時限流）不該讓其他檔的財報日全部消失
+        try:
+            resp = requests.get(
+                FINNHUB_EARNINGS_URL,
+                params={"from": today.isoformat(), "to": end.isoformat(), "symbol": symbol.replace("/", "."), "token": api_key},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            raw = resp.json()
+        except (requests.RequestException, ValueError):
+            failed.append(symbol)
+            continue
         for item in raw.get("earningsCalendar", []):
             event_date = normalize_date(item.get("date"))
             if not event_date:
@@ -119,7 +147,9 @@ def fetch_us_earnings_events(us_symbols, api_key):
                     "eventDate": event_date,
                 }
             )
-    return events
+    if failed and len(failed) == len(us_symbols):
+        raise RuntimeError("Finnhub 全部代號查詢失敗")
+    return events, failed
 
 
 def main():
@@ -147,7 +177,11 @@ def main():
 
         finnhub_key = os.environ.get("FINNHUB_API_KEY")
         try:
-            events += fetch_us_earnings_events(us_symbols, finnhub_key)
+            us_events, us_failed = fetch_us_earnings_events(us_symbols, finnhub_key)
+            events += us_events
+            if us_failed:
+                errors.append(f"Finnhub {len(us_failed)} 檔財報日查詢失敗")
+                print(f"[calendar_sync] Finnhub 查詢失敗的代號（其餘照常寫入）: {', '.join(us_failed)}", file=sys.stderr)
         except Exception as e:
             errors.append("Finnhub 財報來源失敗")
             print(f"[calendar_sync] Finnhub 財報日資料查詢失敗（略過，不中斷同步）: {e}", file=sys.stderr)
@@ -157,9 +191,11 @@ def main():
 
         if us_symbols and not finnhub_key:
             errors.append("未設定 FINNHUB_API_KEY")
-        if errors:
+        if errors and not events:
             raise RuntimeError("; ".join(errors))
-        set_sync_meta_all(db, BROKER, True, None)
+        # 部分來源或部分代號失敗：已抓到的照常寫入，同步狀態標成 partial，不讓整個排程變紅
+        set_sync_meta_all(db, BROKER, True, "; ".join(errors) if errors else None,
+                          status="partial" if errors else "success")
         print(f"[calendar_sync] 同步完成，共 {len(events)} 筆行事曆事件")
     except Exception as e:
         set_sync_meta_all(db, BROKER, False, str(e))

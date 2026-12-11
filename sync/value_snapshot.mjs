@@ -12,14 +12,28 @@ const end = source.indexOf("function quoteFor(", start);
 if (start < 0 || end < start) throw Error("Accounting engine not found");
 const engine = source.slice(start, end);
 const valid = v => typeof v === "number" && Number.isFinite(v);
-export function valueSnapshot(data, now = new Date()) {
+function bookFor(rawTrades, now) {
   const context = vm.createContext({ Date, DAY_MS: 86400000, positionKey: t => t.market + ":" + t.symbol });
   vm.runInContext(engine, context);
-  const issues = [];
   // 同一檔的不同寫法先合併，跟 App 的 normalizeTrade 一致
-  const trades = (data.trades || []).map(t => ({ ...t, symbol: canonicalSymbol(t.market || "TW", t.symbol), tradeDate: new Date(t.tradeDate) }));
+  const trades = (rawTrades || []).map(t => ({ ...t, symbol: canonicalSymbol(t.market || "TW", t.symbol), tradeDate: new Date(t.tradeDate) }));
   if (trades.some(t => !Number.isFinite(+t.tradeDate) || +t.tradeDate > +now)) throw Error("Invalid trade date");
-  const book = context.computeBook(trades);
+  return context.computeBook(trades);
+}
+
+// 目前仍持有的代號（含分割、分拆等記帳規則），給報價與行事曆同步只抓需要的代號。
+// 記帳有未決事項的代號一律保留：寧可多抓，不要讓還持有的部位沒有現價。
+export function heldSymbols(data, now = new Date()) {
+  const book = bookFor(data.trades, now);
+  const held = new Set(book.positions.filter(p => p.shares > 1e-9).map(p => p.market + ":" + p.symbol));
+  for (const i of book.issues) held.add(i.market + ":" + i.symbol);
+  for (const p of data.positions || []) if (!(typeof p.shares === "number" && p.shares <= 0)) held.add((p.market || "TW") + ":" + canonicalSymbol(p.market || "TW", p.symbol));
+  return [...held].sort();
+}
+
+export function valueSnapshot(data, now = new Date()) {
+  const issues = [];
+  const book = bookFor(data.trades, now);
   issues.push(...book.issues.map(i => i.symbol + ":" + i.message));
   const fresh = date => { const age = +now - +new Date(date); return Number.isFinite(age) && age >= -300000 && age <= 4 * 86400000; };
   const holdings = [];
@@ -71,6 +85,7 @@ export function valueSnapshot(data, now = new Date()) {
     cashValueTwd: cashTwd, totalAssetsTwd: complete ? known + cashTwd + optionTotal : null, complete, issues: [...new Set(issues)] };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { process.stdout.write(JSON.stringify(valueSnapshot(JSON.parse(fs.readFileSync(0, "utf8"))))); }
+  const run = process.argv.includes("--held") ? heldSymbols : valueSnapshot;
+  try { process.stdout.write(JSON.stringify(run(JSON.parse(fs.readFileSync(0, "utf8"))))); }
   catch { process.stderr.write("Snapshot valuation failed; no private data logged\n"); process.exitCode = 1; }
 }

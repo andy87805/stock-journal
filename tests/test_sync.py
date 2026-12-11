@@ -131,3 +131,31 @@ class ReminderTests(unittest.TestCase):
         self.assertIsNone(self.ns["schwab_import_notice"](runs, True, now))
         self.assertIsNone(self.ns["schwab_import_notice"]([], False, now))
         self.assertIn("還沒有", self.ns["schwab_import_notice"]([], True, now))
+
+
+class CalendarTests(unittest.TestCase):
+    def test_tw_ex_dividend_parsing_and_dates(self):
+        ns = functions("sync/calendar_sync.py", {"normalize_date", "fetch_tw_ex_dividend_events"})
+        for raw in ("1150915", "115/09/15", "20260915", "115年09月15日", "2026-09-15"):
+            self.assertEqual(ns["normalize_date"](raw), "2026-09-15", raw)
+        rows = [{"Date": "1150915", "Code": "2330", "Exdividend": "息"}, {"Date": "1150916", "Code": "9999", "Exdividend": "權"}]
+        ns["TWSE_EX_DIVIDEND_URL"] = "x"
+        ns["requests"] = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: rows))
+        events = ns["fetch_tw_ex_dividend_events"]({"2330"})
+        self.assertEqual(events, [{"symbol": "2330", "market": "TW", "type": "exDividend", "eventDate": "2026-09-15"}])
+        rows[:] = [{"公司代號": "2330", "股利年度": "114"}]
+        with self.assertRaises(RuntimeError):
+            ns["fetch_tw_ex_dividend_events"]({"2330"})
+
+    def test_held_symbols_falls_back_when_engine_fails(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "sync"))
+        from held_symbols import held_for_user
+        self.assertIsNone(held_for_user([], [], run=lambda *a, **k: SimpleNamespace(returncode=1, stdout="")))
+        trades = [
+            {"broker": "schwab", "symbol": "AAPL", "market": "US", "currency": "USD", "side": "buy", "quantity": 10, "price": 1, "fee": 0, "tax": 0, "tradeDate": "2026-01-05T00:00:00Z"},
+            {"broker": "schwab", "symbol": "AAPL", "market": "US", "currency": "USD", "side": "sell", "quantity": 10, "price": 1, "fee": 0, "tax": 0, "tradeDate": "2026-02-05T00:00:00Z"},
+            {"broker": "schwab", "symbol": "BRKB", "market": "US", "currency": "USD", "side": "buy", "quantity": 3, "price": 1, "fee": 0, "tax": 0, "tradeDate": "2026-02-05T00:00:00Z"},
+        ]
+        held = held_for_user(trades, [{"symbol": "2330", "market": "TW", "shares": 1000}, {"symbol": "2603", "market": "TW", "shares": 0}])
+        self.assertEqual(held, {("US", "BRK/B"), ("TW", "2330")})
