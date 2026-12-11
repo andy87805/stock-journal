@@ -743,6 +743,9 @@ test("manual trade form guesses market and flags likely mistakes", () => {
   assert.equal(guessMarket("00937B"), "TW");
   assert.equal(guessMarket("AIPO"), "US");
   assert.equal(guessMarket("BRK/B"), "US");
+  assert.equal(guessMarket("66405SCZ1"), "US"); // CUSIP（美國定存單）
+  assert.equal(guessMarket("307359703"), "US");
+  assert.equal(guessMarket("00406A"), "TW");
   assert.equal(guessMarket(""), null);
   const base = { symbol: "AIPO", market: "TW", side: "buy", quantity: 55, price: 27.5, fee: 0, tax: 0, date: "2026-12-01" };
   assert.match(checkManualTrade(base, 0).warnings[0], /看起來是美股/);

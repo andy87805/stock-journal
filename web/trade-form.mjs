@@ -1,9 +1,12 @@
 // 手動交易表單的檢查規則（純函式，方便測試）。
 
-// 台股代號以數字開頭（2330、0050、00937B），美股代號以英文字母開頭（AAPL、BRK/B）。
+// 台股代號是 4–6 位數字加可選的一個字母（2330、0050、00937B），美股代號以英文字母開頭（AAPL、BRK/B）。
+// 9 碼的 CUSIP（美國債券、定存單，例：66405SCZ1、307359703）雖然以數字開頭，是美國證券。
 export function guessMarket(symbol) {
-  const s = String(symbol || "").trim();
-  if (/^\d/.test(s)) return "TW";
+  const s = String(symbol || "").trim().toUpperCase();
+  if (/^[0-9][0-9A-Z]{7}[0-9]$/.test(s)) return "US";
+  if (/^\d{4,6}[A-Z]?$/.test(s)) return "TW";
+  if (/^\d/.test(s)) return null;
   if (/^[A-Za-z]/.test(s)) return "US";
   return null;
 }
