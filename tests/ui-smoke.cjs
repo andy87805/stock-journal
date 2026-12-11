@@ -176,6 +176,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.match(await page.locator("#view").innerText(), /已儲存/);
     assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.twdSource, fakeWrites.at(-1).value.balances]),
       ["users/synthetic/settings/cashBalance", "sinopac", { TWD: null, USD: 12 }]);
+    // 監聽觸發的重繪：欄位輸入中先延後，離開欄位後才重繪
+    await page.getByLabel("USD 淨現金餘額").fill("99");
+    await page.getByLabel("USD 淨現金餘額").focus();
+    await page.evaluate(() => { scheduleRender(); scheduleRender(); });
+    await page.waitForTimeout(100);
+    assert.equal(await page.getByLabel("USD 淨現金餘額").inputValue(), "99");
+    await page.evaluate(() => document.activeElement.blur());
+    await page.waitForTimeout(300);
+    assert.equal(await page.getByLabel("USD 淨現金餘額").inputValue(), "");
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ cases: results.length, errors, results }));
   } finally { await browser.close(); }

@@ -718,65 +718,65 @@ function unsubscribeAll() {
 
 function subscribe() {
   unsubs.push(onSnapshot(myDoc("brokerCash", "sinopac"), snap => {
-    state.brokerCash = snap.exists() ? snap.data() : null; render();
+    state.brokerCash = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.brokerCash = null; }));
   unsubs.push(onSnapshot(myDoc("settings", "cashBalance"), snap => {
-    state.cashBalance = snap.exists() ? snap.data() : null; render();
+    state.cashBalance = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.cashBalance = null; }));
   unsubs.push(onSnapshot(myCol("optionMarks"), snap => {
     state.optionMarks = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
-    state.optionMarksError = ""; render();
-  }, () => { state.optionMarks = {}; state.optionMarksError = "選擇權估值讀取失敗。"; render(); }));
+    state.optionMarksError = ""; scheduleRender();
+  }, () => { state.optionMarks = {}; state.optionMarksError = "選擇權估值讀取失敗。"; scheduleRender(); }));
   unsubs.push(onSnapshot(myCol("reconciliationBaselines"), snap => {
     state.baselines = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.recordedAt).localeCompare(String(a.recordedAt)));
-    state.baselinesError = ""; render();
-  }, () => { state.baselinesError = "對帳基準讀取失敗。"; render(); }));
+    state.baselinesError = ""; scheduleRender();
+  }, () => { state.baselinesError = "對帳基準讀取失敗。"; scheduleRender(); }));
   unsubs.push(onSnapshot(myCol("cashflows"), snap => {
     state.cashflowsLoaded = true;
     state.cashflows = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    state.cashflowsError = ""; render();
-  }, () => { state.cashflowsError = "入出金讀取失敗，請確認連線與權限。"; render(); }));
+    state.cashflowsError = ""; scheduleRender();
+  }, () => { state.cashflowsError = "入出金讀取失敗，請確認連線與權限。"; scheduleRender(); }));
   unsubs.push(onSnapshot(myCol("assetSnapshots"), snap => {
     state.snapshotsLoaded = true;
     state.snapshots = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    state.snapshotsError = ""; render();
-  }, () => { state.snapshotsError = "快照讀取失敗，請確認連線與權限。"; render(); }));
+    state.snapshotsError = ""; scheduleRender();
+  }, () => { state.snapshotsError = "快照讀取失敗，請確認連線與權限。"; scheduleRender(); }));
   unsubs.push(onSnapshot(myCol("importRuns"), snap => {
     state.importRuns = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
     state.importRunsError = "";
-    render();
-  }, () => { state.importRunsError = "匯入紀錄讀取失敗，請確認連線與權限。"; render(); }));
+    scheduleRender();
+  }, () => { state.importRunsError = "匯入紀錄讀取失敗，請確認連線與權限。"; scheduleRender(); }));
   unsubs.push(onSnapshot(myCol("trash"), (snap) => {
     state.trash = snap.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
     state.trashError = "";
-    render();
-  }, () => { state.trashError = "垃圾桶讀取失敗，請確認連線與帳號權限。"; render(); }));
+    scheduleRender();
+  }, () => { state.trashError = "垃圾桶讀取失敗，請確認連線與帳號權限。"; scheduleRender(); }));
   for (const [collectionName, field] of [["symbols", "personalSymbols"], ["quotes", "personalQuotes"]]) {
     unsubs.push(onSnapshot(myCol(collectionName), (snap) => {
       state[field] = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
-      render();
+      scheduleRender();
     }));
   }
   unsubs.push(onSnapshot(myCol("positions"), (snap) => {
     state.positions = snap.docs.map((d) => normalizePosition(d.id, d.data()));
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myCol("realized"), (snap) => {
     state.realized = snap.docs.map((d) => normalizeRealized(d.id, d.data()));
     state.realized.sort((a, b) => b.sellDate - a.sellDate);
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myCol("lots"), (snap) => {
     state.lots = snap.docs.map((d) => normalizeLot(d.id, d.data()));
     state.lots.sort((a, b) => b.tradeDate - a.tradeDate);
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myDoc("settings", "import"), (snap) => {
     state.settings = snap.exists() ? snap.data() : {};
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(sharedCol("symbols"), (snap) => {
@@ -786,19 +786,19 @@ function subscribe() {
       map[d.id] = { symbol: v.symbol, market: v.market, name: v.name || "" };
     }
     state.symbols = map;
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myCol("options"), (snap) => {
     state.options = snap.docs.map((d) => normalizeOption(d.id, d.data()));
     state.options.sort((a, b) => (b.openDate || "").localeCompare(a.openDate || ""));
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myCol("trades"), (snap) => {
     state.trades = snap.docs.map((d) => normalizeTrade(d.id, d.data()));
     state.trades.sort((a, b) => b.tradeDate - a.tradeDate);
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(myCol("dividends"), (snap) => {
@@ -816,7 +816,7 @@ function subscribe() {
       };
     });
     state.dividends.sort((a, b) => b.payDate - a.payDate);
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(sharedCol("calendarEvents"), (snap) => {
@@ -832,7 +832,7 @@ function subscribe() {
       };
     });
     state.events.sort((a, b) => a.eventDate - b.eventDate);
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(sharedCol("quotes"), (snap) => {
@@ -842,21 +842,21 @@ function subscribe() {
       q[d.id] = { price: Number(v.price) || 0, source: v.source || "manual", updatedAt: parseDate(v.updatedAt) };
     }
     state.quotes = q;
-    render();
+    scheduleRender();
   }));
 
   unsubs.push(onSnapshot(sharedCol("fx"), (snap) => {
     const fx = {};
     for (const d of snap.docs) fx[d.id] = normalizeFx(d.id, d.data());
     state.fx = fx;
-    render();
+    scheduleRender();
   }));
 
   // 開通名單只有擁有者讀得到，其他人訂閱會被規則拒絕，所以不要無條件掛上去
   if (session.owner) {
     unsubs.push(onSnapshot(sharedCol("allowlist"), (snap) => {
       state.allowlist = snap.docs.map((d) => ({ email: d.id, ...d.data() }));
-      render();
+      scheduleRender();
     }));
   }
 
@@ -869,7 +869,7 @@ function subscribe() {
       lastError: d.data().lastError || "",
     }));
     renderSyncBadge();
-    render();
+    scheduleRender();
   }));
 }
 
@@ -3726,8 +3726,36 @@ function currentRoute() {
   return ROUTES[route] ? route : "/";
 }
 
+// Firestore 監聽一次登入會連續觸發十幾次；合併到下一個畫格只重繪一次。
+// 使用者正在畫面上的表單輸入時先不重繪，不然打到一半的字會被整頁重建清掉；離開欄位後再補。
+let renderQueued = false;
+function formFocused() {
+  const a = document.activeElement;
+  if (!a || !a.closest?.("#view")) return false;
+  // 送出按鈕也算：按下到放開之間重繪會讓這次點擊落空
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.closest("form");
+}
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    if (formFocused()) { pendingRender = true; return; }
+    render();
+  });
+}
+let pendingRender = false;
+document.addEventListener("focusout", () => {
+  if (!pendingRender) return;
+  // 等焦點移到下一個欄位（或按鈕）再判斷，Tab 換欄時不重繪
+  setTimeout(() => {
+    if (pendingRender && !formFocused()) { pendingRender = false; render(); }
+  }, 150);
+});
+
 function render() {
   if (!state.ready) return;
+  pendingRender = false;
   const route = currentRoute();
   for (const a of document.querySelectorAll(".tabnav a")) {
     a.classList.toggle("active", a.dataset.route === route);
