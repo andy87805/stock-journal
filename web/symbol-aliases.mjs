@@ -7,6 +7,10 @@
 // sync/firestore_client.py 的 SYMBOL_ALIASES 必須跟這裡一致（tests/test_sync.py 會檢查）。
 export const SYMBOL_ALIASES = {
   "US:BRKB": "BRK/B",
+  // 嘉信持股頁寫 PBR/A（巴西石油 A 股 ADR），交易紀錄寫 PBRA
+  "US:PBRA": "PBR/A",
+  // EchoStar 2026-06-24 代號由 SATS 改為 ECHO，持股頁已是 ECHO
+  "US:SATS": "ECHO",
 };
 
 export const canonicalSymbol = (market, symbol) => {

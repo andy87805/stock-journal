@@ -55,3 +55,18 @@ export function spinoffAllocation(action, parentShares, avgCost) {
   const childCost = parentCost * (1 - action.parentBasisPct / 100);
   return { childShares, whole, fraction, parentCostBefore: parentCost, parentCostAfter: parentCost - childCost, childCost };
 }
+
+// 由券商持股檔反推舊股保留的成本比例：分拆後券商顯示的舊股成本 ÷ 分拆前 App 算出的舊股成本。
+// 只在分拆後沒有再買賣舊股（券商股數 = 分拆前股數）時成立，否則回傳 { pct: null, why }。
+// 合理範圍限制在 50–100%：分拆出去的子公司一般只占小部分，超出範圍多半是資料對不上。
+export function basisPctFromBroker(pre, broker) {
+  if (!pre || !(pre.shares > 0) || !(pre.avgCost > 0)) return { pct: null, why: "App 找不到分拆前的持股" };
+  if (!broker || !(broker.quantity > 0)) return { pct: null, why: "嘉信持股檔沒有這檔" };
+  if (Math.abs(broker.quantity - pre.shares) > 1e-4) {
+    return { pct: null, why: `嘉信 ${broker.quantity} 股與分拆前 ${pre.shares} 股不同，分拆後應有買賣，無法反推` };
+  }
+  if (!(broker.costBasis > 0)) return { pct: null, why: "嘉信持股檔沒有成本" };
+  const pct = Math.round((broker.costBasis / (pre.shares * pre.avgCost)) * 1e6) / 1e4;
+  if (!(pct > 50 && pct < 100)) return { pct: null, why: `算出的比例 ${pct}% 不合理，請手動核對` };
+  return { pct, why: null };
+}

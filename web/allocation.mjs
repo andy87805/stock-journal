@@ -2,12 +2,14 @@
 // App 曝險頁／總覽與 MCP 連接器（mcp/）共用，改這裡兩邊一起生效。
 import { canonicalSymbol } from "./symbol-aliases.mjs";
 
-// 每日重設的槓桿 ETF → 標的與倍數。只收名稱已核對的（快照的名稱：Direxion Daily TSLA Bull 2X、
-// T-Rex 2X Long NVIDIA Daily、Leverage Shares 2x Long SPCX Daily）。配錯會把曝險算到別檔上。
+// 每日重設的槓桿 ETF → 標的與倍數。只收名稱已核對的（快照／嘉信持股檔的名稱：Direxion Daily TSLA Bull 2X、
+// T-Rex 2X Long NVIDIA Daily、Leverage Shares 2x Long SPCX Daily、GraniteShares 2X Short NVDA Daily）。配錯會把曝險算到別檔上。
 export const LEVERAGED = {
   "US:TSLL": { underlying: "TSLA", factor: 2 },
   "US:NVDX": { underlying: "NVDA", factor: 2 },
   "US:SPCH": { underlying: "SPCX", factor: 2 },
+  // GraniteShares 2x Short NVDA Daily：放空，名目曝險為負
+  "US:NVD": { underlying: "NVDA", factor: -2 },
 };
 
 const valid = (v) => typeof v === "number" && Number.isFinite(v);

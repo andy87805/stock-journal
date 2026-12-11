@@ -29,7 +29,7 @@ import { recordImport } from "./import-history.mjs";
 import { journalBatch, undoJournalBatch } from "./import-undo.mjs";
 import { buildPersonalBackup } from "./account-backup.mjs";
 import { validateCashflow, cashflowTotals } from "./cashflows.mjs";
-import { validateCashBalance, cashStatus, cashActivity, CASH_CARRY_DAYS } from "./cash-balance.mjs";
+import { validateCashBalance, cashStatus, cashActivity, taipeiDay, CASH_CARRY_DAYS } from "./cash-balance.mjs";
 import { validateOptionMark, optionValue } from "./option-marks.mjs";
 import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
@@ -39,7 +39,8 @@ import { isEtf, resolveSector } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
 import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
-import { SPINOFFS, confirmedSpinoffs, validateSpinoffConfirmation, spinoffAllocation } from "./corporate-actions.mjs";
+import { SPINOFFS, confirmedSpinoffs, validateSpinoffConfirmation, spinoffAllocation, basisPctFromBroker } from "./corporate-actions.mjs";
+import { parseSchwabPositions, compareSchwabPositions } from "./schwab-positions.mjs";
 import { leveragedExposure, validateTargets, targetDeviations, dailyPriceChange, TARGET_GROUPS, TARGET_LABELS } from "./allocation.mjs";
 
 const app = initializeApp(firebaseConfig);
@@ -71,7 +72,7 @@ const sharedDoc = (name, id) => doc(db, name, id);
 const state = {
   cashflowsLoaded: false, snapshotsLoaded: false,
   optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-  brokerCash: null, cashBalance: null, targets: null, corporateActions: [],
+  brokerCash: null, cashBalance: null, targets: null, corporateActions: [], schwabPositions: null,
   cashflows: [],
   cashflowsError: "",
   snapshots: [],
@@ -744,7 +745,7 @@ function unsubscribeAll() {
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
-    brokerCash: null, cashBalance: null, targets: null, corporateActions: [],
+    brokerCash: null, cashBalance: null, targets: null, corporateActions: [], schwabPositions: null,
     positions: [], realized: [], lots: [], trades: [], dividends: [], options: [],
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
@@ -752,6 +753,9 @@ function unsubscribeAll() {
 }
 
 function subscribe() {
+  unsubs.push(onSnapshot(myDoc("brokerPositions", "schwab"), snap => {
+    state.schwabPositions = snap.exists() ? snap.data() : null; scheduleRender();
+  }, () => { state.schwabPositions = null; }));
   unsubs.push(onSnapshot(myDoc("brokerCash", "sinopac"), snap => {
     state.brokerCash = snap.exists() ? snap.data() : null; scheduleRender();
   }, () => { state.brokerCash = null; }));
@@ -1125,7 +1129,7 @@ function parseSchwabExport(json, ignoredSymbols = []) {
   const ignoredSet = new Set(ignoredSymbols.flatMap((s) => symbolVariants("US", s)));
   const out = {
     trades: [], dividends: [], options: [], names: {}, skippedBySymbol: 0,
-    ignored: 0, ignoredActions: {}, unclassified: [],
+    ignored: 0, ignoredActions: {}, unclassified: [], spinoffCash: null,
     range: { from: json?.FromDate || "", to: json?.ToDate || "" },
     total: rows.length,
   };
@@ -1196,8 +1200,17 @@ function parseSchwabExport(json, ignoredSymbols = []) {
       continue;
     }
     if (action === "Cash In Lieu" && symbol === "VSNT" && date === "2026-01-02") {
+      // 持股檔已算出成本比例、只差零股現金：這列就是那筆現金，匯入時一併完成分拆確認
+      const pending = (state.corporateActions || []).find(a => a.id === "CMCSA-VSNT-2026-01-02" && a.confirmed !== true &&
+        Number(a.parentBasisPct) > 0 && Number(a.parentBasisPct) < 100);
+      if (pending && amount >= 0 && !out.spinoffCash) {
+        out.spinoffCash = { id: pending.id, parentBasisPct: Number(pending.parentBasisPct), amount: Math.round(amount * 100) / 100 };
+        out.ignored++;
+        out.ignoredActions[action] = (out.ignoredActions[action] || 0) + 1;
+        continue;
+      }
       out.unclassified.push({ action, symbol, date: row.Date,
-        why: "收到 USD " + amount.toFixed(2) + "，是 VSNT 不足一股的零股現金，不是股息或全額獲利。請到「交易紀錄」頁的「核對 CMCSA → VSNT 分拆」填入這個金額與成本比例；確認後重新匯入即可。" });
+        why: "收到 USD " + amount.toFixed(2) + "，是 VSNT 不足一股的零股現金，不是股息或全額獲利。先在這裡匯入嘉信「持股」頁的 CSV，再重新匯入這份 JSON 就會自動處理；也可以到上方「核對 CMCSA → VSNT 分拆」手動填成本比例與這個金額。" });
       continue;
     }
     if (["Reverse Split", "Stock Split", "Stock Split Adj", "Cash In Lieu"].includes(action)) {
@@ -2204,6 +2217,8 @@ function spinoffConfirmBox() {
   const action = { ...def, parentBasisPct: def.suggestedParentBasisPct };
   const preview = spinoffAllocation(action, pos.shares, pos.avgCost);
   const pct = el("input", { id: "spinoff-pct", inputmode: "decimal", placeholder: String(def.suggestedParentBasisPct) });
+  const fromBroker = Number(saved?.parentBasisPct) > 0 ? Number(saved.parentBasisPct) : null;
+  if (fromBroker) pct.value = String(fromBroker);
   const cash = el("input", { id: "spinoff-cash", inputmode: "decimal", placeholder: "例：15.47" });
   const confirmed = el("input", { type: "checkbox" });
   const previewLine = el("p", { class: "row-sub" });
@@ -2224,6 +2239,8 @@ function spinoffConfirmBox() {
     el("p", { class: "row-sub", text: `成本比例：Comcast 的 Form 8937 據第三方整理是 ${def.parent} 保留 ${def.suggestedParentBasisPct}%。` +
       `最準的是嘉信網站「持股」頁 ${def.parent} 與 ${def.child} 的成本：${def.parent} 成本 ÷（兩者相加）× 100。` +
       `零股現金是嘉信交易紀錄裡 ${def.child} 的「Cash In Lieu」金額。` }),
+    ...(fromBroker ? [el("p", { class: "row-sub", text: `已由嘉信持股檔算出 ${def.parent} 保留 ${fromBroker}%，只差零股現金：` +
+      "重新匯入最新的交易紀錄 JSON 會自動帶入並完成確認，也可以直接在下面填。" })] : []),
     el("div", { class: "field" }, [el("label", { for: "spinoff-pct", text: `${def.parent} 保留的成本比例 %` }), pct]),
     el("div", { class: "field" }, [el("label", { for: "spinoff-cash", text: `${def.child} 零股現金 USD（沒有不足一股就留空）` }), cash]),
     previewLine,
@@ -2374,7 +2391,7 @@ function viewLedger() {
   const fileInput = el("input", {
     type: "file",
     id: "schwabFile",
-    accept: ".json,application/json",
+    accept: ".json,.csv,application/json,text/csv",
     class: "hidden",
     onchange: (ev) => handleSchwabFile(ev.target.files[0]),
   });
@@ -2404,6 +2421,247 @@ function viewLedger() {
   return frag;
 }
 
+/* ---------- 嘉信持股檔（Positions CSV） ---------- */
+
+// 持股檔匯出時間之前的交易才拿來比：開盤前匯出不含當天交易，收盤後（美東 16:00 起）匯出才含。
+function tradesAsOfPositions(positions, trades = state.trades) {
+  const late = /^(1[6-9]|2\d):/.test(positions?.asOfTime || "");
+  return trades.filter((t) => {
+    const day = taipeiDay(t.tradeDate);
+    return late ? day <= positions.asOfDate : day < positions.asOfDate;
+  });
+}
+
+function appUsPositions(trades) {
+  return computeBook(trades).positions.filter((p) => p.market === "US")
+    .map((p) => ({ symbol: p.symbol, shares: p.shares, totalCost: p.shares * p.avgCost }));
+}
+
+// 每個未確認的分拆：能不能由持股檔的舊股成本反推保留比例。
+function spinoffPlansFromPositions(positions) {
+  const plans = [];
+  for (const def of Object.values(SPINOFFS)) {
+    const saved = state.corporateActions.find((a) => a.id === def.id);
+    if (saved?.confirmed === true) continue;
+    const effective = new Date(def.effective + "T00:00:00Z");
+    const mine = state.trades.filter((t) => t.market === def.market && t.symbol === def.parent);
+    const before = mine.filter((t) => t.tradeDate < effective);
+    const pre = before.length ? computeBook(before, [], { quarantineSpinoff: false }).positions[0] || null : null;
+    if (!pre) continue;
+    const broker = positions.holdings.find((h) => h.symbol === canonicalSymbol(def.market, def.parent));
+    const { pct, why } = mine.some((t) => t.tradeDate >= effective)
+      ? { pct: null, why: `分拆後還有 ${def.parent} 買賣，無法反推` }
+      : basisPctFromBroker(pre, broker);
+    const alloc = pct ? spinoffAllocation({ ...def, parentBasisPct: pct }, pre.shares, pre.avgCost) : null;
+    const cash = typeof saved?.cashInLieu === "number" ? saved.cashInLieu : null;
+    plans.push({ def, pre, broker, pct, why, alloc, needsCash: Boolean(alloc?.fraction), cash });
+  }
+  return plans;
+}
+
+async function saveSpinoffBasis(plan, asOf) {
+  const uid = session.uid;
+  if (!uid) throw new Error("尚未登入。");
+  const ref = doc(db, "users", uid, "corporateActions", plan.def.id);
+  const base = { id: plan.def.id, parentBasisPct: plan.pct, parentBasisSource: "schwab-positions", parentBasisAsOf: asOf };
+  if (!plan.needsCash || plan.cash !== null) {
+    const value = validateSpinoffConfirmation(plan.def.id,
+      { parentBasisPct: plan.pct, cashInLieu: plan.cash, confirmed: true, needsCash: plan.needsCash });
+    await setDoc(ref, { ...base, ...value, confirmedBy: "schwab-positions" });
+    return true;
+  }
+  await setDoc(ref, { ...base, confirmed: false }, { merge: true });
+  return false;
+}
+
+async function saveSpinoffCash(spinoffCash) {
+  const uid = session.uid;
+  if (!uid) throw new Error("尚未登入。");
+  const value = validateSpinoffConfirmation(spinoffCash.id, { parentBasisPct: spinoffCash.parentBasisPct,
+    cashInLieu: String(spinoffCash.amount), confirmed: true, needsCash: true });
+  await setDoc(doc(db, "users", uid, "corporateActions", spinoffCash.id),
+    { ...value, cashInLieuSource: "schwab-json", confirmedBy: "schwab-import" }, { merge: true });
+}
+
+const POSITION_HINT = {
+  qty: "股數不同：多半是持股檔之後才有的交易，或最近的交易還沒匯入；先匯入最新的交易紀錄 JSON",
+  missingInApp: "App 沒有這檔：交易紀錄缺漏、代號改名，或手動記成台股",
+  missingAtBroker: "嘉信沒有這檔：可能已賣出但賣出紀錄還沒匯入，或這筆不是在嘉信",
+};
+
+function positionsDiffList(rows) {
+  const diffs = rows.filter((r) => r.status !== "match");
+  const matched = rows.length - diffs.length;
+  const items = diffs.map((r) => {
+    const wrong = state.trades.filter((t) => t.market === "TW" && guessMarket(t.symbol) === "US" &&
+      canonicalSymbol("US", t.symbol) === r.symbol);
+    const wrongShares = wrong.reduce((sum, t) => sum + (t.side === "sell" ? -t.quantity : t.quantity), 0);
+    const cost = (v) => (v === null || v === undefined ? "—" : fmtMoney(v, "USD", 2));
+    return el("div", { class: "box-row", style: "padding:6px 0" }, [
+      el("div", { class: "row-main" }, [
+        el("div", { class: "row-title" }, [symbolLabel(r.symbol, "US")]),
+        el("div", { class: "row-sub", text: POSITION_HINT[r.status] +
+          (wrong.length ? `。另有 ${wrong.length} 筆記成台股的手動交易（淨 ${fmtShares(wrongShares)} 股），可在首頁提示一鍵修正` : "") }),
+      ]),
+      el("div", { class: "row-right mono", text: `嘉信 ${fmtShares(r.brokerShares)}／App ${fmtShares(r.appShares)}` }),
+      el("div", { class: "row-sub mono", style: "text-align:right", text: `成本 ${cost(r.brokerCost)}／${cost(r.appCost)}` }),
+    ]);
+  });
+  return el("div", {}, [
+    el("p", { class: "row-sub", text: diffs.length
+      ? `${diffs.length} 檔有差異，其餘 ${matched} 檔股數一致：`
+      : `${matched} 檔股數全部一致。` }),
+    ...items,
+  ]);
+}
+
+function renderPositionsPreview(panel, positions, filename) {
+  const rows = compareSchwabPositions(positions, appUsPositions(tradesAsOfPositions(positions)));
+  const plans = spinoffPlansFromPositions(positions);
+  const status = el("div", { class: "row-sub", style: "margin-top:10px", role: "status" });
+  const children = [
+    el("div", { class: "row-title", text: `持股檔預覽：${filename}` }),
+    el("div", { class: "row-sub", text: `美東 ${positions.asOfDate} ${positions.asOfTime} 匯出 · ${positions.holdings.length} 檔 · ` +
+      `現金 ${positions.cash === null ? "—" : fmtMoney(positions.cash, "USD", 2)} · ` +
+      `總值 ${positions.total === null ? "—" : fmtMoney(positions.total, "USD", 2)}` }),
+    el("p", { class: "row-sub", text: "持股檔只當作對照：不會新增或修改任何交易。儲存後美元現金可改用這裡的金額，對帳中心也會列出差異。帳號號碼不會存下來。" }),
+  ];
+  if (positions.options.length) {
+    children.push(el("p", { class: "row-sub", text: `另有 ${positions.options.length} 筆選擇權，選擇權仍以交易紀錄為準，不列入比對。` }));
+  }
+  for (const plan of plans) {
+    const { def } = plan;
+    children.push(el("div", { class: plan.pct ? "row-sub" : "flash", text: plan.pct
+      ? `${def.parent} → ${def.child} 分拆：嘉信 ${def.parent} 成本 ${fmtMoney(plan.broker.costBasis, "USD", 2)} ÷ 分拆前 App 成本 ` +
+        `${fmtMoney(plan.alloc.parentCostBefore, "USD", 2)} = 保留 ${plan.pct}%，儲存時自動套用。` +
+        (plan.needsCash && plan.cash === null
+          ? `${def.child} 不足一股（${fmtShares(plan.alloc.fraction)} 股）的零股現金，會在下一次匯入交易紀錄 JSON 時自動帶入並完成確認。`
+          : "")
+      : `${def.parent} → ${def.child} 分拆無法自動確認：${plan.why}。請到上方「核對分拆」手動填。` }));
+  }
+  children.push(positionsDiffList(rows));
+
+  const confirmBtn = el("button", { class: "btn btn-primary", text: "儲存持股檔", onclick: async () => {
+    confirmBtn.disabled = true;
+    const uid = session.uid;
+    try {
+      if (!uid) throw new Error("尚未登入。");
+      await setDoc(doc(db, "users", uid, "brokerPositions", "schwab"), {
+        source: "schwab-positions-csv", asOf: positions.asOf, asOfDate: positions.asOfDate, asOfTime: positions.asOfTime,
+        accounts: positions.accounts, holdings: positions.holdings, optionRows: positions.options.length,
+        cash: positions.cash, total: positions.total, importedAt: new Date().toISOString(),
+      });
+      const notes = ["已儲存。"];
+      for (const plan of plans.filter((x) => x.pct)) {
+        if (session.uid !== uid) throw new Error("帳號已變更。");
+        notes.push(await saveSpinoffBasis(plan, positions.asOf)
+          ? `${plan.def.parent} → ${plan.def.child} 分拆已自動確認。`
+          : `${plan.def.parent} 成本比例已存，匯入交易紀錄 JSON 後自動完成分拆確認。`);
+      }
+      notes.push("下一步：到嘉信「History」匯出最新的交易紀錄 JSON 再匯入一次。若要讓美元現金自動使用持股檔，到「現金流」頁勾選。");
+      status.textContent = notes.join("");
+      confirmBtn.remove();
+    } catch (err) {
+      status.textContent = `儲存失敗：${err.message}`;
+      confirmBtn.disabled = false;
+    }
+  } });
+  children.push(el("div", { style: "display:flex;gap:8px;margin-top:12px" }, [
+    confirmBtn,
+    el("button", { class: "btn", text: "取消", onclick: () => panel.classList.add("hidden") }),
+  ]));
+  children.push(status);
+  panel.replaceChildren(...children);
+}
+
+// 對帳中心：最近一次儲存的持股檔與 App 同一時點的美股部位比對
+function schwabPositionsBox() {
+  const positions = state.schwabPositions;
+  if (!positions?.holdings) {
+    return box("嘉信持股檔比對", [el("div", { class: "box-body" }, [el("p", { class: "row-sub", text:
+      "還沒匯入嘉信持股檔。到「交易紀錄」頁按「匯入嘉信」，選嘉信網站 Accounts → Positions 匯出的 CSV。" })])]);
+  }
+  const rows = compareSchwabPositions(positions, appUsPositions(tradesAsOfPositions(positions)));
+  const age = Math.floor((Date.now() - new Date(positions.asOf)) / DAY_MS);
+  return box(`嘉信持股檔比對（美東 ${positions.asOfDate} 匯出）`, [el("div", { class: "box-body" }, [
+    el("p", { class: "row-sub", text: "App 只算匯出時間之前的交易，所以之後的買賣不會造成假差異。" +
+      (age > SCHWAB_IMPORT_STALE_DAYS ? ` 持股檔已經 ${age} 天，建議重新匯出。` : "") }),
+    positionsDiffList(rows),
+  ])]);
+}
+
+/* ---------- 記錯市場 ---------- */
+
+function wrongMarketGroups() {
+  const groups = new Map();
+  for (const t of state.trades) {
+    const target = guessMarket(t.symbol);
+    if (!target || target === t.market) continue;
+    const key = t.market + ":" + t.symbol;
+    if (!groups.has(key)) groups.set(key, { symbol: t.symbol, market: t.market, target, trades: [] });
+    groups.get(key).trades.push(t);
+  }
+  return [...groups.values()];
+}
+
+// 對照嘉信持股檔判斷這幾筆是「漏記成台股」還是「嘉信匯入後又手動記一次」
+function wrongMarketHint(group) {
+  const positions = state.schwabPositions;
+  if (group.target !== "US" || !positions?.holdings) return "";
+  const symbol = canonicalSymbol("US", group.symbol);
+  const ids = new Set(group.trades.map((t) => t.id));
+  const asOf = tradesAsOfPositions(positions);
+  const others = appUsPositions(asOf.filter((t) => !ids.has(t.id))).filter((p) => p.symbol === symbol)
+    .reduce((sum, p) => sum + p.shares, 0);
+  const mine = asOf.filter((t) => ids.has(t.id)).reduce((sum, t) => sum + (t.side === "sell" ? -t.quantity : t.quantity), 0);
+  const broker = positions.holdings.find((h) => h.symbol === symbol)?.quantity || 0;
+  const near = (a, b) => Math.abs(a - b) < 1e-4;
+  if (near(broker, others)) return `嘉信持股（${positions.asOfDate}）${fmtShares(broker)} 股已和 App 美股一致，這幾筆可能重複，建議刪除。`;
+  if (near(broker, others + mine)) return `App 美股 ${fmtShares(others)} 股加上這幾筆 ${fmtShares(mine)} 股剛好等於嘉信 ${fmtShares(broker)} 股，建議改成美股。`;
+  return `嘉信 ${fmtShares(broker)} 股，App 美股 ${fmtShares(others)} 股、這幾筆 ${fmtShares(mine)} 股都對不上；先匯入最新的交易紀錄 JSON 再判斷。`;
+}
+
+function wrongMarketFlash(groups) {
+  const flash = el("div", { class: "flash", role: "status" }, [
+    el("div", { text: "可能選錯市場的交易：這些部位抓不到現價，只能用成本估值。" }),
+  ]);
+  const label = (m) => (m === "TW" ? "台股" : "美股");
+  for (const g of groups) {
+    const manual = g.trades.filter((t) => t.broker === "manual");
+    const net = g.trades.reduce((sum, t) => sum + (t.side === "sell" ? -t.quantity : t.quantity), 0);
+    const status = el("span", { class: "row-sub", role: "status" });
+    const buttons = [];
+    if (manual.length) {
+      const run = async (button, task) => {
+        button.disabled = true;
+        try { await task(); } catch (err) { status.textContent = err.message; button.disabled = false; }
+      };
+      buttons.push(el("button", { class: "btn btn-sm", text: `改成${label(g.target)}`, onclick: (ev) => run(ev.currentTarget, async () => {
+        if (!confirm(`把 ${g.symbol} 的 ${manual.length} 筆手動交易改成${label(g.target)}？價格會改以 ${g.target === "US" ? "美元" : "台幣"} 計算，請確認當初填的就是這個幣別的價格。`)) {
+          throw new Error("已取消。");
+        }
+        const uid = session.uid;
+        for (const t of manual) {
+          if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
+          await updateDoc(doc(db, "users", uid, "trades", t.id), { market: g.target, currency: g.target === "US" ? "USD" : "TWD" });
+        }
+      }) }));
+      buttons.push(el("button", { class: "btn btn-sm btn-danger", text: "刪除（重複）", onclick: (ev) => run(ev.currentTarget, async () => {
+        if (!confirm(`把 ${g.symbol} 記成${label(g.market)}的 ${manual.length} 筆手動交易移到垃圾桶？可在垃圾桶頁還原。`)) throw new Error("已取消。");
+        await moveTradesToTrash(manual.map((t) => t.id));
+      }) }));
+    }
+    const hint = wrongMarketHint(g);
+    flash.appendChild(el("div", { style: "margin-top:8px" }, [
+      el("div", { text: `${g.symbol}（記成${label(g.market)}，${g.trades.length} 筆，淨 ${fmtShares(net)} 股）` +
+        (manual.length < g.trades.length ? "；其中有券商匯入的紀錄，請改券商端資料" : "") }),
+      ...(hint ? [el("div", { class: "row-sub", text: hint })] : []),
+      el("div", { style: "display:flex;gap:8px;margin-top:4px;flex-wrap:wrap" }, [...buttons, status]),
+    ]));
+  }
+  return flash;
+}
+
 async function handleSchwabFile(file) {
   const panel = document.getElementById("importPanel");
   if (!file || !panel) return;
@@ -2413,7 +2671,19 @@ async function handleSchwabFile(file) {
   let parsed;
   try {
     // 整份檔案只在瀏覽器裡解析，不會上傳到任何伺服器
-    parsed = parseSchwabExport(JSON.parse(await file.text()), state.settings.ignoredSymbols || []);
+    const text = await file.text();
+    if (/\.csv$/i.test(file.name) || /^\uFEFF?"?Positions for/i.test(text)) {
+      let positions;
+      try {
+        positions = parseSchwabPositions(text);
+      } catch (err) {
+        panel.replaceChildren(el("div", { class: "flash", text: `這個 CSV 讀不出來：${err.message}。請確認是嘉信網站「Accounts → Positions」右上角匯出的原始檔。` }));
+        return;
+      }
+      renderPositionsPreview(panel, positions, file.name);
+      return;
+    }
+    parsed = parseSchwabExport(JSON.parse(text), state.settings.ignoredSymbols || []);
   } catch (err) {
     panel.replaceChildren(
       el("div", { class: "flash", text: `這個檔案讀不出來：${err.message}。請確認是從嘉信網站「輸出交易數據」選 JSON 匯出的原始檔。` })
@@ -2473,6 +2743,10 @@ function renderImportPreview(panel, parsed, filename) {
           });
         });
         status.textContent = `完成，共寫入 ${n} 筆。重複匯入同一份不會產生重複資料。`;
+        if (parsed.spinoffCash) {
+          await saveSpinoffCash(parsed.spinoffCash);
+          status.textContent += "CMCSA → VSNT 分拆已自動確認。";
+        }
         confirmBtn.remove();
       } catch (err) {
         status.textContent = `寫入失敗：${err.message}`;
@@ -2492,6 +2766,11 @@ function renderImportPreview(panel, parsed, filename) {
       class: "flash",
       text: `${stale.length} 個合約已過到期日但匯出檔裡沒有結算紀錄，會標成「無結算紀錄」而不是當成現有部位。`,
     }));
+  }
+  if (parsed.spinoffCash) {
+    children.push(el("p", { class: "row-sub", text:
+      `VSNT 零股現金 ${fmtMoney(parsed.spinoffCash.amount, "USD", 2)} 會一起寫入，完成 CMCSA → VSNT 分拆確認` +
+      `（CMCSA 保留 ${parsed.spinoffCash.parentBasisPct}% 成本，由嘉信持股檔算出）。` }));
   }
   if (parsed.unclassified.length) {
     confirmBtn.disabled = true;
@@ -3551,6 +3830,7 @@ function viewOptionsScreen() {
 function viewReconciliation() {
   const frag = document.createDocumentFragment();
   frag.appendChild(el("h1", { class: "reconcile-title", text: "對帳中心" }));
+  frag.appendChild(schwabPositionsBox());
   frag.appendChild(baselinePanel());
   frag.appendChild(marketBar());
   frag.appendChild(el("p", { class: "muted", text: "差額＝App 減券商。同來源相符不等於獨立對帳完成；— 代表缺少資料，不是零。新增基準只保留對照，不會修改交易。" }));
@@ -3756,6 +4036,11 @@ function viewCashflows() {
   return frag;
 }
 
+function schwabCashInfo() {
+  const p = state.schwabPositions;
+  return p && typeof p.cash === "number" ? { amount: p.cash, asOf: p.asOf, asOfDate: p.asOfDate } : null;
+}
+
 function cashBalanceForm() {
   const form = el("form", { class: "box-body" });
   form.appendChild(el("h2", { class: "row-title", text: "確認目前現金餘額" }));
@@ -3764,12 +4049,16 @@ function cashBalanceForm() {
   // 目前快照會用到的現金狀態
   const activity = cashActivity({ trades: state.trades, dividends: state.dividends, lots: state.lots,
     realized: state.realized, cashflows: state.cashflows, options: state.options });
-  const status = state.cashBalance ? cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, activity }) : null;
+  const schwabCash = schwabCashInfo();
+  const status = state.cashBalance ? cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, activity, schwabCash }) : null;
+  const sourceName = { sinopac: "永豐自動", "schwab-positions": "嘉信持股檔", manual: "手動確認" };
   for (const currency of ["TWD", "USD"]) {
     const st = status?.[currency];
     form.appendChild(el("p", { class: st?.ok ? "row-sub" : "row-sub loss", text: currency + "：" + (!st ? "尚未確認"
-      : st.ok ? `${fmtMoney(st.amount, currency, 2)}（${st.source === "sinopac" ? "永豐自動" : "手動確認"}，${fmtDate(new Date(st.asOf))}）`
-      : "需要重新確認（超過期限、確認後有異動，或永豐自動餘額未更新）") }));
+      : st.ok ? `${fmtMoney(st.amount, currency, 2)}（${sourceName[st.source] || st.source}，${fmtDate(new Date(st.asOf))}）`
+      : currency === "USD" && state.cashBalance?.usdSource === "schwab"
+        ? "需要重新匯入嘉信持股檔（超過 " + CASH_CARRY_DAYS + " 天，或匯出當天之後有美元交易、配息或入出金）"
+        : "需要重新確認（超過期限、確認後有異動，或永豐自動餘額未更新）") }));
   }
 
   const bc = state.brokerCash;
@@ -3781,6 +4070,14 @@ function cashBalanceForm() {
       `永豐交割戶（${fmtDate(new Date(bc.asOf))} 同步）：餘額 ${fmtMoney(bc.accBalance, "TWD")}，待交割 ${pending}，淨額 ${fmtMoney(bc.net, "TWD")}。` +
       "第一次使用請先跟券商 App 的交割金額核對；正負號與時點尚未用真實帳戶驗證。" }));
     form.appendChild(el("label", {}, [useSinopac, " 台幣現金改用永豐交割戶淨額（每天自動更新，不用再手動確認台幣）"]));
+  }
+  const useSchwab = el("input", { type: "checkbox" });
+  useSchwab.checked = state.cashBalance?.usdSource === "schwab";
+  if (schwabCash || useSchwab.checked) {
+    form.appendChild(el("p", { class: "row-sub", text: schwabCash
+      ? `嘉信持股檔（美東 ${schwabCash.asOfDate} 匯出）：Cash & Cash Investments ${fmtMoney(schwabCash.amount, "USD", 2)}。`
+      : "尚未匯入嘉信持股檔。" }));
+    form.appendChild(el("label", {}, [useSchwab, " 美元現金改用嘉信持股檔（之後有美元交易或配息時，重新匯入持股檔即可）"]));
   }
 
   const fields = {};
@@ -3796,6 +4093,12 @@ function cashBalanceForm() {
   };
   useSinopac.addEventListener("change", syncTwdField);
   syncTwdField();
+  const syncUsdField = () => {
+    fields.USD.disabled = useSchwab.checked;
+    if (useSchwab.checked) fields.USD.value = "";
+  };
+  useSchwab.addEventListener("change", syncUsdField);
+  syncUsdField();
   const confirmed = el("input", { type: "checkbox", required: "" });
   form.appendChild(el("label", {}, [confirmed, " 我已核對所有投資帳戶，包含現金負債"]));
   const button = el("button", { type: "submit", class: "btn", text: "儲存現金餘額" });
@@ -3805,7 +4108,7 @@ function cashBalanceForm() {
     event.preventDefault(); button.disabled = true;
     try {
       const value = validateCashBalance({ TWD: fields.TWD.value, USD: fields.USD.value, confirmed: confirmed.checked,
-        twdSource: useSinopac.checked ? "sinopac" : "manual" });
+        twdSource: useSinopac.checked ? "sinopac" : "manual", usdSource: useSchwab.checked ? "schwab" : "manual" });
       if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
       await setDoc(doc(db, "users", uid, "settings", "cashBalance"), value);
       statusLine.textContent = "已儲存，後續排程的快照會採用；未重算之前的快照。";
@@ -4030,12 +4333,8 @@ function render() {
         "請到 GitHub → Actions 確認「Sync Trading Data」沒有被停用或持續失敗。" }));
     }
     const issues = computeBook(state.trades).issues.filter(inMarket);
-    const wrongMarket = [...new Set(state.trades.filter((t) => guessMarket(t.symbol) && guessMarket(t.symbol) !== t.market)
-      .map((t) => `${t.symbol}（記成${t.market === "TW" ? "台股" : "美股"}）`))];
-    if (wrongMarket.length) {
-      view.prepend(el("div", { class: "flash", role: "status", text:
-        "可能選錯市場的交易：" + wrongMarket.join("、") + "。這些部位抓不到現價，只能用成本估值；請到「交易」頁刪除後以正確市場重新登錄。" }));
-    }
+    const wrongMarket = wrongMarketGroups();
+    if (wrongMarket.length) view.prepend(wrongMarketFlash(wrongMarket));
     const incomplete = state.positions.filter(p => p.totalCost === null).filter(inMarket);
     if (issues.length || incomplete.length) {
       view.prepend(el("div", { class: "flash", role: "status", text:

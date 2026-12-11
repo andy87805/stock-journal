@@ -423,6 +423,23 @@ test("VSNT cash in lieu requests basis and is never classified as dividend or pr
   assert.match(p.unclassified[0].why, /成本/);
 });
 
+test("VSNT cash in lieu completes a spinoff whose basis came from the positions file", () => {
+  const row = { Action: "Cash In Lieu", Symbol: "VSNT", Date: "01/06/2026 as of 01/02/2026", Amount: "$15.47" };
+  ctx.state.corporateActions = [{ id: "CMCSA-VSNT-2026-01-02", parentBasisPct: 94.55, confirmed: false }];
+  try {
+    const p = parse([row]);
+    assert.equal(p.unclassified.length, 0);
+    assert.equal(p.dividends.length, 0);
+    assert.deepEqual({ ...p.spinoffCash }, { id: "CMCSA-VSNT-2026-01-02", parentBasisPct: 94.55, amount: 15.47 });
+    // 沒有成本比例時仍然暫停
+    ctx.state.corporateActions = [{ id: "CMCSA-VSNT-2026-01-02", confirmed: false }];
+    assert.equal(parse([row]).unclassified.length, 1);
+    assert.match(parse([row]).unclassified[0].why, /持股/);
+  } finally {
+    delete ctx.state.corporateActions;
+  }
+});
+
 test("stale prices unavailable and manual quotes isolated", () => {
   ctx.state.quotes["US:TEST"] = { price: 100, updatedAt: new Date().toISOString() };
   assert.equal(ctx.quoteFor("US", "TEST").price, 100);

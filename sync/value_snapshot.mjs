@@ -68,8 +68,9 @@ export function valueSnapshot(data, now = new Date()) {
   if (optionValues.some(v => v === null)) issues.push("選擇權市值或換算匯率不完整");
   if (values.some(v => v === null)) issues.push("估值或匯率不完整");
   // Cash is not inferred from trade proceeds or settlements.
-  const cash = cashForSnapshot(data.cashBalance, now, { brokerCash: data.brokerCash || null, activity: cashActivity(data) });
-  if (!cash) issues.push("缺少可用的現金餘額（手動確認超過 31 天、確認後有交易或配息，或永豐自動餘額未更新），非完整總資產");
+  const cash = cashForSnapshot(data.cashBalance, now, { brokerCash: data.brokerCash || null,
+    schwabCash: data.schwabCash || null, activity: cashActivity(data) });
+  if (!cash) issues.push("缺少可用的現金餘額（手動確認超過 31 天、確認後有交易或配息，或永豐／嘉信持股檔的自動餘額過期），非完整總資產");
   const cashTwd = cash ? (cash.balances.USD === 0 ? cash.balances.TWD : fx ? cash.balances.TWD + cash.balances.USD * fx.rate : null) : null;
   if (cash && cashTwd === null) issues.push("現金換算缺少有效匯率");
   if ((data.positions || []).some(p => p.cond && p.cond !== "Cash")) issues.push("融資融券負債與擔保品尚未完整估值");

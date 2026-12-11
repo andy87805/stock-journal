@@ -45,6 +45,8 @@ def symbol_key(market: str, symbol: str) -> str:
 # （tests/test_sync.py 會比對）。只在讀取時換，Firestore 原始資料不改。
 SYMBOL_ALIASES = {
     "US:BRKB": "BRK/B",
+    "US:PBRA": "PBR/A",
+    "US:SATS": "ECHO",
 }
 
 

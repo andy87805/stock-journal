@@ -29,6 +29,13 @@ def fetch_benchmarks():
 ACTIVITY_FIELDS = {"currency", "market", "tradeDate", "payDate", "sellDate", "date", "status"}
 
 
+def schwab_cash(doc):
+    """嘉信持股檔只取現金與時間給快照用；持股明細不送進估值程式。"""
+    if not doc or doc.get("cash") is None:
+        return None
+    return {"amount": doc.get("cash"), "asOf": doc.get("asOf"), "asOfDate": doc.get("asOfDate")}
+
+
 def main():
     from firestore_client import init_firestore, all_user_roots
     db = init_firestore()
@@ -47,6 +54,7 @@ def main():
         payload["cashBalance"] = root.collection("settings").document("cashBalance").get().to_dict()
         payload["corporateActions"] = [{**d.to_dict(), "id": d.id} for d in root.collection("corporateActions").stream()]
         payload["brokerCash"] = root.collection("brokerCash").document("sinopac").get().to_dict()
+        payload["schwabCash"] = schwab_cash(root.collection("brokerPositions").document("schwab").get().to_dict())
         # 判斷手動確認的現金能不能沿用：確認之後只要有交易、配息、入出金，現金就變了
         payload.update({name: [{k: v for k, v in d.to_dict().items() if k in ACTIVITY_FIELDS}
                                for d in root.collection(name).stream()]

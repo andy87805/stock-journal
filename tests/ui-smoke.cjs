@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation", "corporate-actions"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation", "corporate-actions", "schwab-positions"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export (?:async )?(?:function|const) (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/^import .*$/gm, "").replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
@@ -231,6 +231,60 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.doesNotMatch(ledgerText, /分拆成本尚未分攤/);
     assert.match(ledgerText, /已確認：CMCSA 保留 94\.55% 成本/);
     assert.equal(await page.evaluate(() => computeBook(state.trades).positions.map((p) => p.symbol).sort().join(",")), "CMCSA,VSNT");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    // 嘉信持股檔（合成資料）：預覽差異、自動算分拆比例、儲存；再匯入 JSON 時零股現金自動完成確認
+    page.on("dialog", (d) => d.accept());
+    await page.evaluate(() => {
+      const t = (id, broker, market, symbol, quantity, price, day) => ({ id, broker, market, symbol, currency: market === "US" ? "USD" : "TWD",
+        side: "buy", quantity, price, fee: 0, tax: 0, tradeDate: new Date(day + "T00:00:00+08:00"), note: "", externalId: id });
+      state.trades = [t("c1", "schwab", "US", "CMCSA", 10, 32, "2025-06-01"), t("a1", "schwab", "US", "AIPO", 5, 10, "2026-11-01"),
+        t("m1", "manual", "TW", "AIPO", 3, 10, "2026-11-02")];
+      state.corporateActions = [];
+      state.schwabPositions = null;
+      window.updateDoc = async (ref, value) => { fakeWrites.push({ path: ref.path, value }); };
+      location.hash = "#/ledger"; render();
+    });
+    const header = '"Symbol","Description","Qty (Quantity)","Price","Price Chng $ (Price Change $)","Price Chng % (Price Change %)","Mkt Val (Market Value)","Day Chng $ (Day Change $)","Day Chng % (Day Change %)","Cost Basis","Gain $ (Gain/Loss $)","Gain % (Gain/Loss %)","Reinvest?","Reinvest Capital Gains?","Asset Type",';
+    const positionsCsv = ['"Positions for account Individual ...000 as of 05:27 AM ET, 2026/12/11"', "", header,
+      '"CMCSA","TEST","10","$30.00","$0","0%","$300.00","$0","0%","$302.50","$0","0%","No","N/A","Equity",',
+      '"AIPO","TEST","8","$11.00","$0","0%","$88.00","$0","0%","$80.00","$0","0%","No","N/A","ETFs & Closed End Funds",',
+      '"Cash & Cash Investments","--","--","--","--","--","$1,234.56","--","--","--","--","--","--","--","Cash and Money Market",',
+      '"Positions Total","","--","--","--","--","$1,622.56","--","--","--","--","--","--","--","--",'].join("\n");
+    await page.evaluate((text) => handleSchwabFile(new File([text], "positions.csv")), positionsCsv);
+    let importText = await page.locator("#importPanel").innerText();
+    assert.match(importText, /美東 2026-12-11 05:27 匯出 · 2 檔 · 現金 \$1,234\.56/);
+    assert.match(importText, /保留 94\.5313%/);
+    assert.match(importText, /AIPO[\s\S]*另有 1 筆記成台股/);
+    await page.getByRole("button", { name: "儲存持股檔" }).click();
+    assert.match(await page.locator("#importPanel").innerText(), /成本比例已存/);
+    const positionsWrite = await page.evaluate(() => fakeWrites.find((w) => w.path === "users/synthetic/brokerPositions/schwab"));
+    assert.equal(positionsWrite.value.cash, 1234.56);
+    assert.ok(!JSON.stringify(positionsWrite.value).includes("...000"));
+    const basisWrite = await page.evaluate(() => fakeWrites.at(-1));
+    assert.deepEqual([basisWrite.path, basisWrite.value.parentBasisPct, basisWrite.value.confirmed],
+      ["users/synthetic/corporateActions/CMCSA-VSNT-2026-01-02", 94.5313, false]);
+    await page.evaluate(([bp, ca]) => { state.schwabPositions = bp; state.corporateActions = [{ ...ca, id: "CMCSA-VSNT-2026-01-02" }]; render(); },
+      [positionsWrite.value, basisWrite.value]);
+    assert.match(await page.locator("#view").innerText(), /已由嘉信持股檔算出 CMCSA 保留 94\.5313%/);
+    const json = { FromDate: "01/01/2026", ToDate: "12/10/2026", BrokerageTransactions: [
+      { Date: "01/06/2026 as of 01/02/2026", Action: "Cash In Lieu", Symbol: "VSNT", Description: "VERSANT", Quantity: "", Price: "", "Fees & Comm": "", Amount: "$12.34" }] };
+    await page.evaluate((text) => handleSchwabFile(new File([text], "tx.json")), JSON.stringify(json));
+    importText = await page.locator("#importPanel").innerText();
+    assert.match(importText, /VSNT 零股現金 \$12\.34 會一起寫入/);
+    assert.equal(await page.getByRole("button", { name: "確認匯入" }).isDisabled(), false);
+    // 首頁：記成台股的 AIPO，嘉信 8 = App 美股 5 + 這筆 3 → 建議改成美股，一鍵改
+    await page.evaluate(() => { location.hash = "#/"; render(); });
+    assert.match(await page.locator("#view").innerText(), /AIPO（記成台股，1 筆，淨 3[\s\S]*建議改成美股/);
+    await page.getByRole("button", { name: "改成美股" }).click();
+    assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value]),
+      ["users/synthetic/trades/m1", { market: "US", currency: "USD" }]);
+    await page.evaluate(() => { location.hash = "#/reconciliation"; render(); });
+    assert.match(await page.locator("#view").innerText(), /嘉信持股檔比對（美東 2026-12-11 匯出）[\s\S]*AIPO/);
+    await page.evaluate(() => { location.hash = "#/cashflows"; render(); });
+    assert.match(await page.locator("#view").innerText(), /嘉信持股檔（美東 2026-12-11 匯出）：Cash & Cash Investments \$1,234\.56/);
+    await page.getByLabel(/美元現金改用嘉信持股檔/).check();
+    assert.equal(await page.getByLabel("USD 淨現金餘額").isDisabled(), true);
+    await page.getByLabel(/美元現金改用嘉信持股檔/).uncheck();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     // 分頁：次要分頁收在「更多」，目前頁在裡面時自動展開
     await page.evaluate(() => { location.hash = "#/"; render(); });
