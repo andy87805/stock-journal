@@ -3,6 +3,8 @@
 讓 Claude（包含每週排程）用標準 OAuth 讀取你的持股與曝險，給配置調整建議。
 部署在 Cloudflare Workers 免費方案，不需要服務帳戶金鑰，程式與設定檔裡沒有任何帳密。
 
+**目前部署位置**：`https://stock-journal-mcp.andy-onedrive-connector.workers.dev/mcp`
+
 ## 它能做什麼
 
 | 工具 | 內容 |
@@ -54,7 +56,7 @@ npm run deploy          # 第一次會自動建立 OAUTH_KV，並印出網址
 ## 在 Claude 連線（一次）
 
 1. Claude → 設定 → 連接器（Connectors）→ 新增自訂連接器（Add custom connector）
-2. 名稱：`stock-journal`；URL：`https://stock-journal-mcp.<你的子網域>.workers.dev/mcp`
+2. 名稱：`stock-journal`；URL：`https://stock-journal-mcp.andy-onedrive-connector.workers.dev/mcp`
 3. 進階設定的 OAuth Client ID / Secret **留空**（會自動動態註冊）
 4. 按「連線」→ 跳出的頁面輸入 stock-journal 的 Email 與密碼 →「登入並允許」
 
