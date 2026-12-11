@@ -1161,6 +1161,20 @@ function parseSchwabExport(json, ignoredSymbols = []) {
     } catch { /* 無效值交由逐列驗證回報 */ }
   }
 
+  // 「Reinvestment Adj」是嘉信沖銷一筆股利再投入（之後再重新入帳一次）。檔案裡兩筆 Reinvest Shares 都在，
+  // 沖銷列若只忽略就會多算一次股數與成本，所以有對得上的再投入時改記成同價賣出。
+  const reinvestKey = (r) => {
+    try { return [String(r.Symbol || "").trim(), Math.abs(parseMoney(r.Quantity)), Math.abs(parseMoney(r.Amount))].join("|"); }
+    catch { return null; }
+  };
+  const reinvestCounts = new Map();
+  for (const r of rows) {
+    if (r && String(r.Action || "").trim() === "Reinvest Shares") {
+      const key = reinvestKey(r);
+      if (key) reinvestCounts.set(key, (reinvestCounts.get(key) || 0) + 1);
+    }
+  }
+
   for (const row of rows) {
     if (!row || typeof row !== "object" || Array.isArray(row)) {
       out.unclassified.push({ action: "", symbol: "", date: "", why: "交易列格式無效" });
@@ -1217,6 +1231,19 @@ function parseSchwabExport(json, ignoredSymbols = []) {
       out.unclassified.push({ action, symbol, date: row.Date, why: "公司行動需要先核對換股比例與成本，暫停匯入以避免錯算" });
       continue;
     }
+    if (action === "Reinvestment Adj" && symbol && date && quantity > 0 && amount > 0 &&
+        (reinvestCounts.get(reinvestKey(row)) || 0) >= 2) {
+      // 原本那筆和重新入帳那筆都還在，扣掉一筆才不會重複
+      reinvestCounts.set(reinvestKey(row), reinvestCounts.get(reinvestKey(row)) - 1);
+      out.trades.push({
+        broker: "schwab", symbol, market: "US", currency: "USD", side: "sell",
+        quantity, price: amount / quantity, fee: 0, tax: 0,
+        tradeDate: `${date}T00:00:00Z`,
+        externalId: uniqueId(stableId([date, symbol, "ADJ", quantity, amount])),
+        action,
+      });
+      continue;
+    }
     if (SCHWAB_ACTIONS.ignore.has(action)) {
       out.ignored++;
       out.ignoredActions[action] = (out.ignoredActions[action] || 0) + 1;
@@ -1246,10 +1273,15 @@ function parseSchwabExport(json, ignoredSymbols = []) {
         tally[row.Description] = (tally[row.Description] || 0) + 1;
       }
       const externalId = uniqueId(stableId([date, symbol, isBuy ? "B" : "S", quantity, price, amount]));
+      // 債券／定存單的價格是「每 100 元面額」報價（例：1,000 面額 @ 100.00 = 1,000 元）。
+      // 股數 × 價格剛好是金額的 100 倍時換算成每 1 元面額；編號仍用原始價格，重新匯入會覆蓋舊的那筆。
+      const gross = Math.abs(amount) - (isBuy ? -1 : 1) * Math.abs(fee);
+      const perPar = Math.abs(amount) > 0 && Math.abs(quantity * price / 100 - gross) < 0.02 &&
+        Math.abs(quantity * price - gross) > 1;
       out.trades.push({
         broker: "schwab", symbol, market: "US", currency: "USD",
         side: isBuy ? "buy" : "sell",
-        quantity, price, fee, tax: 0,
+        quantity, price: perPar ? price / 100 : price, fee, tax: 0,
         tradeDate: `${date}T00:00:00Z`,
         externalId,
         action,

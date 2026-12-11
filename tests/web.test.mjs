@@ -440,6 +440,29 @@ test("VSNT cash in lieu completes a spinoff whose basis came from the positions 
   }
 });
 
+test("reinvestment reversal cancels the duplicated reinvest instead of being ignored", () => {
+  const r = (Date, Action, Amount) => ({ Date, Action, Symbol: "TEST", Quantity: "0.05", Price: Action === "Reinvest Shares" ? "$50.00" : "", Amount });
+  const rows = [r("11/17/2025 as of 11/14/2025", "Reinvest Shares", "-$2.50"), r("11/17/2025 as of 11/14/2025", "Reinvestment Adj", "$2.50"),
+    r("11/14/2025", "Reinvest Shares", "-$2.50")];
+  const p = parse(rows);
+  assert.equal(p.unclassified.length, 0);
+  assert.deepEqual([...p.trades.map(t => t.side)].sort(), ["buy", "buy", "sell"]);
+  const book = ctx.computeBook(p.trades.map(t => ({ ...t, tradeDate: new Date(t.tradeDate) })));
+  assert.ok(Math.abs(book.positions[0].shares - 0.05) < 1e-9);
+  assert.deepEqual([...parse(rows).trades.map(t => t.externalId)], [...p.trades.map(t => t.externalId)]);
+  // 沒有重新入帳的那一筆：不能扣，照舊忽略
+  assert.equal(parse(rows.slice(0, 2)).trades.length, 1);
+});
+
+test("bond and CD prices quoted per 100 par are stored per 1 par without changing the id", () => {
+  const row = (Action, Amount) => ({ Date: "05/01/2023", Action, Symbol: "000000AA0", Quantity: "1,000", Price: "$100.00", Amount, "Fees & Comm": "" });
+  const p = parse([row("Buy", "-$1,000.00"), row("Sell", "$1,000.00")]);
+  assert.deepEqual([...p.trades.map(t => t.price)], [1, 1]);
+  assert.equal(p.trades[0].externalId, vm.runInContext(`stableId(["2023-05-01", "000000AA0", "B", 1000, 100, -1000])`, ctx));
+  // 一般股票不受影響
+  assert.equal(parse([{ Date: "05/01/2023", Action: "Buy", Symbol: "TEST", Quantity: "10", Price: "$100.00", Amount: "-$1,000.00" }]).trades[0].price, 100);
+});
+
 test("stale prices unavailable and manual quotes isolated", () => {
   ctx.state.quotes["US:TEST"] = { price: 100, updatedAt: new Date().toISOString() };
   assert.equal(ctx.quoteFor("US", "TEST").price, 100);
