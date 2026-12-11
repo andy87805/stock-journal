@@ -510,6 +510,23 @@ test("re-import may correct a bond stored at per-100 price, but other changes st
   await assert.rejects(run({ ...bond, price: 100, quantity: 999 }, { ...bond, price: 1, priceBasis: "per-1-par" }), /ID 衝突/);
 });
 
+test("re-import skips records whose stored content is identical", async () => {
+  const trade = { broker: "schwab", symbol: "TEST", market: "US", currency: "USD", side: "buy", quantity: 1, price: 10, fee: 0, tax: 0,
+    tradeDate: "2026-01-02T00:00:00Z", externalId: "a" };
+  const stored = { a: { ...trade, note: "使用者備註", syncedAt: "old" }, b: { ...trade, externalId: "b", fee: 0 } };
+  const written = [];
+  const c = vm.createContext({ Date, session: { uid: "test" }, symbolKey: (m, s) => m + ":" + s,
+    myDoc: (name, id) => name + "/" + id,
+    getDoc: async (ref) => { const d = stored[ref.split("_").at(-1)]; return { exists: () => Boolean(d), data: () => d }; },
+    commitInBatches: async (list) => { written.push(...list.map((w) => w.ref)); },
+  });
+  vm.runInContext(section("async function importSchwab(", "/* ---------- charts"), c);
+  const n = await c.importSchwab({ unclassified: [], dividends: [], options: [], names: {}, range: {},
+    trades: [trade, { ...trade, externalId: "b", side: "buy", quantity: 1, fee: 0, tax: 0, price: 10, priceBasis: undefined }, { ...trade, externalId: "c" }] });
+  assert.deepEqual([...written], ["trades/schwab_c"]);
+  assert.equal(n, 1);
+});
+
 test("delete uses actual ledger shape and never expands symbol scope", async () => {
   const refs = [];
   const c = vm.createContext({

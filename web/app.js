@@ -1547,6 +1547,11 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
   ]);
   const records = writes.filter(item => "externalId" in item.data);
   let existingRecords = 0;
+  // 內容完全相同的既有紀錄不重寫（寫入是合併，只比這次要寫的欄位；syncedAt 除外）
+  const unchanged = new Set();
+  const canon = (v) => JSON.stringify(v ?? null, (k, x) => x && typeof x === "object" && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x);
+  const sameAsStored = (old, next) => Object.entries(next).every(([k, v]) => k === "syncedAt" || canon(old[k]) === canon(v));
   for (let i = 0; i < records.length; i += 20) {
     checkSession();
     const group = records.slice(i, i + 20);
@@ -1563,14 +1568,16 @@ async function importSchwab(parsed, onProgress, onAudit, writer = commitInBatche
         const when = String(next.tradeDate || next.payDate || "").slice(0, 10);
         throw new Error(`匯入紀錄與既有成交 ID 衝突（${next.symbol || "現金"} ${when}），尚未寫入；請先核對原始匯出檔。`);
       }
+      if (existing.exists() && sameAsStored(existing.data(), next)) unchanged.add(group[j]);
     }
   }
   checkSession();
   if (onAudit) await onAudit({ existingRecords, newRecords: records.length - existingRecords,
     optionDocuments: parsed.options.length - kept.size, keptOptions: kept.size, nameDocuments: Object.keys(parsed.names).length });
   checkSession();
-  await writer(writes, onProgress);
-  return writes.length;
+  const toWrite = writes.filter((w) => !unchanged.has(w));
+  await writer(toWrite, onProgress);
+  return toWrite.length;
 }
 
 async function writeJournaledImport(runRef, uid, writes, onProgress) {

@@ -10,8 +10,8 @@ export const sameDocument = (a, b) => JSON.stringify(canonical(a)) === JSON.stri
 export async function journalBatch(tx, runRef, entries, check) {
   const run = await tx.get(runRef);
   if (!run.exists() || run.data().status !== "running") throw new Error("匯入已停止，未繼續寫入。");
-  const snapshots = [];
-  for (const e of entries) snapshots.push([await tx.get(e.ref), await tx.get(e.journalRef)]);
+  // 同時讀取，不要逐筆等：一批 25 筆逐筆讀要來回 50 趟
+  const snapshots = await Promise.all(entries.map((e) => Promise.all([tx.get(e.ref), tx.get(e.journalRef)])));
   check();
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i], [prior, journal] = snapshots[i];
