@@ -658,3 +658,18 @@ test("manual trade form guesses market and flags likely mistakes", () => {
   assert.ok(checkManualTrade({ ...base, price: 0 }, 0).errors.includes("成交價要大於 0"));
   assert.ok(checkManualTrade({ ...base, date: "2999-01-01" }, 0).errors.includes("日期不能是未來"));
 });
+
+test("Schwab import freshness uses completed runs and falls back to trade sync times", async () => {
+  const { schwabImportFreshness } = await import("../web/import-freshness.mjs");
+  const now = new Date("2026-12-11T00:00:00Z");
+  const runs = [
+    { source: "schwab-json", status: "completed", startedAt: "2026-11-01T00:00:00Z", endedAt: "2026-11-01T00:01:00Z" },
+    { source: "schwab-json", status: "interrupted", startedAt: "2026-12-10T00:00:00Z" },
+    { source: "other", status: "completed", startedAt: "2026-12-10T00:00:00Z" },
+  ];
+  const stale = schwabImportFreshness({ runs }, now);
+  assert.deepEqual([stale.ageDays, stale.stale], [39, true]);
+  const fresh = schwabImportFreshness({ runs, trades: [{ broker: "schwab", syncedAt: "2026-12-05T00:00:00Z" }, { broker: "manual", syncedAt: "2026-12-10T00:00:00Z" }] }, now);
+  assert.deepEqual([fresh.ageDays, fresh.stale], [6, false]);
+  assert.deepEqual(schwabImportFreshness({}, now), { lastImportAt: null, ageDays: null, stale: true });
+});

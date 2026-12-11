@@ -38,6 +38,7 @@ import { pnlView } from "./pnl-view.mjs";
 import { SECTORS, isEtf } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
+import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -582,6 +583,7 @@ function normalizeTrade(id, d) {
     tradeDate: parseDate(d.tradeDate) || new Date(0),
     note: d.note || "",
     externalId: d.externalId || "",
+    syncedAt: d.syncedAt || null,
   };
 }
 
@@ -1806,6 +1808,14 @@ function viewDashboard() {
       Array.from({ length: 9 }, (_, i) => el("span", { style: "--bar:" + i }))),
   ]));
   frag.appendChild(marketBar());
+  if (state.trades.some((t) => t.broker === "schwab")) {
+    const fresh = schwabImportFreshness({ runs: state.importRuns, trades: state.trades });
+    if (fresh.stale) {
+      frag.appendChild(el("div", { class: "flash", role: "status", text:
+        `距上次嘉信匯入已 ${fresh.ageDays ?? "?"} 天（超過 ${SCHWAB_IMPORT_STALE_DAYS} 天）：美股交易、配息與選擇權可能缺漏，` +
+        "請從嘉信匯出交易紀錄 JSON，到「匯入」頁匯入（重複匯入不會產生重複資料）。" }));
+    }
+  }
 
   const cost = sumByCurrency(positions, (p) => p.totalCost);
   const unreal = {};

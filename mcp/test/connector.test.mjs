@@ -62,7 +62,7 @@ test("reader refuses anything but reads", async () => {
   assert.equal(db.userPath("assetSnapshots", "2026-12-10"), "users/user-1/assetSnapshots/2026-12-10");
   // 私有方法無法從外部呼叫；確認公開 API 只有讀取方法
   const methods = Object.getOwnPropertyNames(FirestoreReader.prototype);
-  assert.deepEqual(methods.sort(), ["constructor", "getUserDoc", "latestUserDocs", "symbolNames", "syncStatus", "userPath"].sort());
+  assert.deepEqual(methods.sort(), ["constructor", "getUserDoc", "importRuns", "latestUserDocs", "symbolNames", "syncStatus", "userPath"].sort());
 });
 
 test("redirect allowlist and uid defaults", () => {
@@ -103,6 +103,8 @@ test("get_holdings returns latest snapshot with names and sync status, only read
   assert.equal(data.ageDays, 0.8);
   assert.equal(data.holdings.find((h) => h.symbol === "0050").name, "元大台灣50");
   assert.equal(data.syncStatus.sinopac.lastSuccess, true);
+  // 只算完成的匯入；中斷的那次不算
+  assert.deepEqual(data.syncStatus.schwabImport, { lastImportAt: "2026-11-20T01:01:00.000Z", ageDays: 20, stale: true });
   const firestore = fake.calls.filter((c) => c.url.includes("firestore"));
   assert.ok(firestore.every((c) => c.method === "GET" || /:(runQuery|batchGet)$/.test(c.url)));
   assert.ok(firestore.every((c) => !c.url.includes("/users/") || c.url.includes("/users/user-1")));

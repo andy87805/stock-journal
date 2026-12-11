@@ -152,4 +152,18 @@ export class FirestoreReader {
     }
     return out;
   }
+
+  // 嘉信手動匯入紀錄：只用等值條件（內建單欄索引即可），只取時間與狀態欄位。
+  async importRuns(source) {
+    const structuredQuery = {
+      from: [{ collectionId: "importRuns" }],
+      select: { fields: ["source", "status", "startedAt", "endedAt"].map((fieldPath) => ({ fieldPath })) },
+      where: { fieldFilter: { field: { fieldPath: "source" }, op: "EQUAL", value: { stringValue: source } } },
+    };
+    const rows = await this.#call(`${this.base}/${this.userPath()}:runQuery`, {
+      method: "POST",
+      body: JSON.stringify({ structuredQuery }),
+    });
+    return (rows || []).filter((r) => r.document).map((r) => ({ id: docId(r.document.name), ...decodeFields(r.document.fields) }));
+  }
 }

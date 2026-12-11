@@ -1,0 +1,21 @@
+// 嘉信沒有 API，只能手動匯出 JSON 再匯入；隔太久沒匯入，美股持股、配息與現金都會落後。
+// App 總覽與 MCP 連接器共用同一套判斷。
+export const SCHWAB_IMPORT_STALE_DAYS = 14;
+const DAY_MS = 86400000;
+
+const time = (v) => {
+  const d = v instanceof Date ? v : new Date(v ?? "");
+  return Number.isFinite(+d) ? +d : null;
+};
+
+// runs：importRuns（source、status、startedAt、endedAt）；trades：可選，舊版匯入沒有 importRuns 時用 syncedAt 補。
+export function schwabImportFreshness({ runs = [], trades = [] } = {}, now = new Date()) {
+  const times = [
+    ...runs.filter((r) => r.source === "schwab-json" && r.status === "completed").map((r) => time(r.endedAt ?? r.startedAt)),
+    ...trades.filter((t) => t.broker === "schwab").map((t) => time(t.syncedAt)),
+  ].filter((t) => t !== null);
+  if (!times.length) return { lastImportAt: null, ageDays: null, stale: true };
+  const last = Math.max(...times);
+  const ageDays = Math.max(0, Math.floor((+now - last) / DAY_MS));
+  return { lastImportAt: new Date(last).toISOString(), ageDays, stale: ageDays > SCHWAB_IMPORT_STALE_DAYS };
+}

@@ -110,3 +110,24 @@ class SyncTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReminderTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import timezone
+        self.tz = timezone
+        self.ns = functions("sync/send_reminders.py", {"schwab_import_notice"})
+        self.ns.update(SCHWAB_IMPORT_STALE_DAYS=14, timezone=timezone)
+
+    def test_schwab_import_notice_only_counts_completed_runs(self):
+        now = datetime(2026, 12, 11, tzinfo=self.tz.utc)
+        runs = [
+            {"source": "schwab-json", "status": "completed", "endedAt": "2026-11-20T01:00:00Z"},
+            {"source": "schwab-json", "status": "interrupted", "startedAt": "2026-12-10T01:00:00Z"},
+        ]
+        notice = self.ns["schwab_import_notice"](runs, True, now)
+        self.assertIn("20 天", notice)
+        runs.append({"source": "schwab-json", "status": "completed", "endedAt": datetime(2026, 12, 5, tzinfo=self.tz.utc)})
+        self.assertIsNone(self.ns["schwab_import_notice"](runs, True, now))
+        self.assertIsNone(self.ns["schwab_import_notice"]([], False, now))
+        self.assertIn("還沒有", self.ns["schwab_import_notice"]([], True, now))

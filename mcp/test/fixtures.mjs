@@ -36,7 +36,10 @@ export const weekAgo = snapshot("2026-12-03", [
 ]);
 
 // 假的 Firebase + Firestore REST，記錄每個請求，順便確認連接器沒發出任何寫入。
-export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID } = {}) {
+export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID, importRuns = [
+  { source: "schwab-json", status: "completed", startedAt: "2026-11-20T01:00:00Z", endedAt: "2026-11-20T01:01:00Z" },
+  { source: "schwab-json", status: "interrupted", startedAt: "2026-12-09T01:00:00Z" },
+] } = {}) {
   const calls = [];
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const docName = (path) => `projects/p/databases/(default)/documents/${path}`;
@@ -47,6 +50,11 @@ export function fakeGoogle({ snapshots = [latest, weekAgo], uid = UID } = {}) {
     if (url.endsWith(":runQuery")) {
       const q = JSON.parse(init.body).structuredQuery;
       if (q.orderBy?.some((o) => o.direction === "DESCENDING")) return json([{ error: { message: "The query requires an index." } }], 400);
+      if (q.from[0].collectionId === "importRuns") {
+        const want = q.where.fieldFilter.value.stringValue;
+        return json(importRuns.filter((r) => r.source === want)
+          .map((r, i) => ({ document: { name: docName(`users/${uid}/importRuns/run${i}`), fields: encFields(r) } })));
+      }
       const bound = (op) => q.where && [q.where, ...(q.where.compositeFilter?.filters || [])]
         .find((f) => f.fieldFilter?.op === op)?.fieldFilter.value.referenceValue.split("/").pop();
       const from = bound("GREATER_THAN_OR_EQUAL"), to = bound("LESS_THAN_OR_EQUAL");

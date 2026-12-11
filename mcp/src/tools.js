@@ -11,6 +11,7 @@ import {
   symbolKey,
 } from "./portfolio.js";
 import { symbolVariants } from "../../web/symbol-aliases.mjs";
+import { schwabImportFreshness } from "../../web/import-freshness.mjs";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "格式為 YYYY-MM-DD");
@@ -65,14 +66,16 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
       title: "取得目前持股",
       description:
         "回傳最新（或指定日期）資產快照中的每檔持股：股數、成本、市值、未實現損益、產業、占持股比重，以及現金、未平倉選擇權、匯率、" +
-        "總資產與資料完整度（complete / issues）和各券商最後同步時間。同一檔在不同券商會合併成一筆。",
+        "總資產與資料完整度（complete / issues）、各券商最後同步時間，以及距上次嘉信手動匯入天數（syncStatus.schwabImport，stale 為 true 表示美股資料可能落後）。同一檔在不同券商會合併成一筆。",
       inputSchema: { date: DATE.optional().describe("快照日期（台灣日期）；省略則取最新一份") },
       annotations: { ...READ_ONLY, title: "取得目前持股" },
     },
     guard(async ({ date }) => {
       const { db, snap, names } = await loadSnapshot(date);
       if (!snap) return fail(date ? `${date} 沒有資產快照` : NO_SNAPSHOT);
-      return json({ ...portfolioSummary(snap, names, now()), syncStatus: await db.syncStatus() });
+      const [syncStatus, runs] = await Promise.all([db.syncStatus(), db.importRuns("schwab-json").catch(() => null)]);
+      const schwabImport = runs ? schwabImportFreshness({ runs }, now()) : { lastImportAt: null, ageDays: null, stale: null, error: "讀不到匯入紀錄" };
+      return json({ ...portfolioSummary(snap, names, now()), syncStatus: { ...syncStatus, schwabImport } });
     }),
   );
 

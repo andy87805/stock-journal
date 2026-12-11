@@ -13,7 +13,7 @@ import os
 import smtplib
 import ssl
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.mime.text import MIMEText
 
 DEFAULT_DAYS = 7
@@ -81,11 +81,44 @@ def format_event_date(raw):
         return raw[:10]
 
 
-def build_email(events, days):
+SCHWAB_IMPORT_STALE_DAYS = 14  # 與 web/import-freshness.mjs 相同
+
+
+def schwab_import_notice(runs, has_schwab, now=None):
+    """嘉信只能手動匯入；超過 14 天沒有完成的匯入就提醒。沒有嘉信資料的使用者不提醒。"""
+    if not has_schwab:
+        return None
+    now = now or datetime.now(timezone.utc)
+    times = []
+    for r in runs:
+        if r.get("source") != "schwab-json" or r.get("status") != "completed":
+            continue
+        raw = r.get("endedAt") or r.get("startedAt")
+        try:
+            t = raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        times.append(t if t.tzinfo else t.replace(tzinfo=timezone.utc))
+    if not times:
+        return "還沒有嘉信匯入紀錄：請從嘉信匯出交易紀錄 JSON，到 App 的「匯入」頁匯入。"
+    age = (now - max(times)).days
+    if age <= SCHWAB_IMPORT_STALE_DAYS:
+        return None
+    return f"距上次嘉信匯入已 {age} 天：美股交易、配息與選擇權可能缺漏，請匯出 JSON 到 App 匯入。"
+
+
+def build_email(events, days, notices=()):
     today = date.today()
     subject = f"近 {days} 天除權息／財報提醒（{today:%Y-%m-%d}）"
 
     lines = [f"以下是 {today:%Y-%m-%d} 起 {days} 天內的行事曆事件：", ""]
+    if notices:
+        lines.append("【待辦】")
+        lines.extend(f"  {n}" for n in notices)
+        lines.append("")
+    if not events:
+        lines.append("（這段期間沒有跟持股相關的行事曆事件）")
+        lines.append("")
     for event_type, label in TYPE_LABELS.items():
         group = sorted(
             (e for e in events if e.get("type") == event_type), key=event_sort_key
@@ -183,11 +216,14 @@ def main():
         e for e in fetch_upcoming_events(db, args.days)
         if (e.get("market", "TW"), str(e.get("symbol"))) in mine
     ]
-    if not events:
+    has_schwab = any(True for _ in root.collection("trades").where("broker", "==", "schwab").limit(1).stream())
+    runs = [d.to_dict() for d in root.collection("importRuns").where("source", "==", "schwab-json").stream()]
+    notices = [n for n in [schwab_import_notice(runs, has_schwab)] if n]
+    if not events and not notices:
         print(f"[send_reminders] 近 {args.days} 天沒有跟自己持股相關的行事曆事件，不寄信")
         return
 
-    subject, body = build_email(events, args.days)
+    subject, body = build_email(events, args.days, notices)
 
     config, missing = mail_config()
     if config is None:
