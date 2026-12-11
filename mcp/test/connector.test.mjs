@@ -159,3 +159,13 @@ test("allocation changes fall back to the earliest snapshot and say so", async (
   assert.equal(only.result.isError, true);
   assert.match(only.result.content[0].text, /只有 2026-12-10 一份/);
 });
+
+test("allocation changes reach past a long sync gap instead of claiming no history", async () => {
+  const fake = fakeGoogle({ snapshots: [latest, snapshot("2026-11-16", latest.holdings)] });
+  const out = await rpc(mkServer(fake), "tools/call", { name: "get_allocation_changes", arguments: { days: 7 } });
+  const data = JSON.parse(out.result.content[0].text);
+  assert.equal(data.from, "2026-11-16");
+  assert.equal(data.actualGapDays, 24);
+  assert.match(data.warning, /同步中斷/);
+  assert.equal(data.history.length, 2);
+});
