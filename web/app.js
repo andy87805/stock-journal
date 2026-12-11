@@ -29,13 +29,15 @@ import { recordImport } from "./import-history.mjs";
 import { journalBatch, undoJournalBatch } from "./import-undo.mjs";
 import { buildPersonalBackup } from "./account-backup.mjs";
 import { validateCashflow, cashflowTotals } from "./cashflows.mjs";
-import { validateCashBalance } from "./cash-balance.mjs";
+import { validateCashBalance, cashStatus, cashActivity, CASH_CARRY_DAYS } from "./cash-balance.mjs";
 import { validateOptionMark, optionValue } from "./option-marks.mjs";
 import { performanceReport } from "./performance.mjs";
 import { validateBaseline, compareBaseline } from "./broker-baseline.mjs";
 import { exposureView } from "./exposure-view.mjs";
 import { pnlView } from "./pnl-view.mjs";
 import { SECTORS, isEtf } from "./sectors.mjs";
+import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
+import { guessMarket, checkManualTrade } from "./trade-form.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -66,6 +68,7 @@ const sharedDoc = (name, id) => doc(db, name, id);
 const state = {
   cashflowsLoaded: false, snapshotsLoaded: false,
   optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
+  brokerCash: null, cashBalance: null,
   cashflows: [],
   cashflowsError: "",
   snapshots: [],
@@ -106,9 +109,13 @@ const DAY_MS = 86400000;
 const symbolKey = (market, symbol) => `${market}:${String(symbol ?? "").replace(/\//g, "-")}`;
 
 function symbolName(symbol, market = "TW") {
-  const key = symbolKey(market, symbol);
-  const hit = state.personalSymbols[key] || state.symbols[key];
-  return hit && hit.name ? hit.name : "";
+  // 同一檔的其他寫法（例：BRKB 與 BRK/B）只要有一個查得到名稱就用
+  for (const variant of symbolVariants(market, symbol)) {
+    const key = symbolKey(market, variant);
+    const hit = state.personalSymbols[key] || state.symbols[key];
+    if (hit && hit.name) return hit.name;
+  }
+  return "";
 }
 
 // 代號與名稱一起顯示。名稱在前、代號在後，跟券商 App 的習慣一致。
@@ -564,7 +571,7 @@ function normalizeTrade(id, d) {
   return {
     id,
     broker: d.broker || "manual",
-    symbol: String(d.symbol ?? ""),
+    symbol: canonicalSymbol(d.market || "TW", d.symbol),
     market: d.market || "TW",
     side: d.side === "sell" ? "sell" : "buy",
     quantity: Number(d.quantity) || 0,
@@ -700,6 +707,7 @@ function unsubscribeAll() {
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
+    brokerCash: null, cashBalance: null,
     positions: [], realized: [], lots: [], trades: [], dividends: [], options: [],
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
@@ -707,6 +715,12 @@ function unsubscribeAll() {
 }
 
 function subscribe() {
+  unsubs.push(onSnapshot(myDoc("brokerCash", "sinopac"), snap => {
+    state.brokerCash = snap.exists() ? snap.data() : null; render();
+  }, () => { state.brokerCash = null; }));
+  unsubs.push(onSnapshot(myDoc("settings", "cashBalance"), snap => {
+    state.cashBalance = snap.exists() ? snap.data() : null; render();
+  }, () => { state.cashBalance = null; }));
   unsubs.push(onSnapshot(myCol("optionMarks"), snap => {
     state.optionMarks = Object.fromEntries(snap.docs.map(d => [d.id, d.data()]));
     state.optionMarksError = ""; render();
@@ -791,7 +805,7 @@ function subscribe() {
       return {
         id: d.id,
         broker: v.broker || "",
-        symbol: String(v.symbol ?? ""),
+        symbol: canonicalSymbol(v.market || "TW", v.symbol),
         market: v.market || "TW",
         currency: v.currency || (v.market === "US" ? "USD" : "TWD"),
         amount: Number(v.amount) || 0,
@@ -853,6 +867,7 @@ function subscribe() {
       lastError: d.data().lastError || "",
     }));
     renderSyncBadge();
+    render();
   }));
 }
 
@@ -1063,7 +1078,8 @@ const titleCaseName = (raw) =>
 function parseSchwabExport(json, ignoredSymbols = []) {
   if (!json || !Array.isArray(json.BrokerageTransactions)) throw new Error("這不是嘉信交易 JSON 匯出檔");
   const rows = json.BrokerageTransactions;
-  const ignoredSet = new Set(ignoredSymbols);
+  // 忽略某檔時，它在匯出檔裡的其他寫法也一起跳過
+  const ignoredSet = new Set(ignoredSymbols.flatMap((s) => symbolVariants("US", s)));
   const out = {
     trades: [], dividends: [], options: [], names: {}, skippedBySymbol: 0,
     ignored: 0, ignoredActions: {}, unclassified: [],
@@ -2481,13 +2497,23 @@ function buildTradeForm() {
     el("option", { value: "sell", text: "賣出" }),
   ]);
   inputs.date = el("input", { type: "date", value: fmtDate(today) });
-  inputs.quantity = el("input", { type: "number", step: "1", inputmode: "numeric", placeholder: "股數" });
-  inputs.price = el("input", { type: "number", step: "0.0001", inputmode: "decimal", placeholder: "成交價" });
+  // 美股有零股（股利再投入常見 0.04 股），不能限制整數；台股整數由 checkManualTrade 檢查
+  inputs.quantity = el("input", { type: "number", step: "any", min: "0", inputmode: "decimal", placeholder: "股數" });
+  inputs.price = el("input", { type: "number", step: "any", min: "0", inputmode: "decimal", placeholder: "成交價" });
   inputs.fee = el("input", { type: "number", step: "0.01", inputmode: "decimal", placeholder: "0" });
   inputs.tax = el("input", { type: "number", step: "0.01", inputmode: "decimal", placeholder: "0" });
   inputs.note = el("textarea", { rows: "2", placeholder: "進出場理由、心得（選填）" });
 
+  // 代號一輸入就依格式切換市場：預設台股時輸入美股代號（例如 AIPO）最容易選錯
+  let marketTouched = false;
+  inputs.market.addEventListener("change", () => { marketTouched = true; });
+  inputs.symbol.addEventListener("input", () => {
+    const guessed = guessMarket(inputs.symbol.value);
+    if (guessed && !marketTouched) inputs.market.value = guessed;
+  });
+
   const submit = el("button", { class: "btn btn-primary", text: "儲存", type: "submit" });
+  const message = el("p", { class: "form-error", role: "alert" });
 
   const form = el(
     "form",
@@ -2504,13 +2530,29 @@ function buildTradeForm() {
           fee: Number(inputs.fee.value) || 0,
           tax: Number(inputs.tax.value) || 0,
           currency: market === "US" ? "USD" : "TWD",
-          tradeDate: new Date(inputs.date.value).toISOString(),
           note: inputs.note.value.trim(),
         };
-        if (!payload.symbol || !payload.quantity || !payload.price) return;
+        message.textContent = "";
+        const held = allPositions()
+          .filter((p) => p.market === market && p.symbol === canonicalSymbol(market, payload.symbol))
+          .reduce((sum, p) => sum + (p.shares || 0), 0);
+        const { errors, warnings } = checkManualTrade({ ...payload, date: inputs.date.value }, held);
+        if (errors.length) {
+          message.textContent = errors.join("；");
+          return;
+        }
+        if (warnings.length && !confirm(warnings.join("\n") + "\n\n確定要儲存嗎？")) return;
+        payload.tradeDate = new Date(inputs.date.value).toISOString();
         submit.disabled = true;
-        await addManualTrade(payload);
-        submit.disabled = false;
+        try {
+          await addManualTrade(payload);
+        } catch (err) {
+          message.textContent = "儲存失敗，資料沒有寫入：" + (err.message || err);
+          return;
+        } finally {
+          submit.disabled = false;
+        }
+        marketTouched = false;
         inputs.symbol.value = "";
         inputs.quantity.value = "";
         inputs.price.value = "";
@@ -2526,6 +2568,7 @@ function buildTradeForm() {
       el("div", { class: "field-row" }, [field("股數", inputs.quantity), field("成交價", inputs.price)]),
       el("div", { class: "field-row" }, [field("手續費", inputs.fee), field("交易稅", inputs.tax)]),
       field("備註", inputs.note),
+      message,
       submit,
     ]
   );
@@ -3472,28 +3515,60 @@ function viewCashflows() {
 function cashBalanceForm() {
   const form = el("form", { class: "box-body" });
   form.appendChild(el("h2", { class: "row-title", text: "確認目前現金餘額" }));
-  form.appendChild(el("p", { class: "row-sub", text: "請依券商帳戶填寫台美所有投資帳戶的淨現金；負債填負數，沒有餘額填 0。這不是入出金，也不含股票市值。只供台灣日期當天的後續快照使用，隔天需重新確認。" }));
+  form.appendChild(el("p", { class: "row-sub", text: `請依券商帳戶填寫台美所有投資帳戶的淨現金；負債填負數，沒有餘額填 0。這不是入出金，也不含股票市值。確認後最多沿用 ${CASH_CARRY_DAYS} 天，但該幣別一有交易、配息或入出金就需要重新確認。` }));
+
+  // 目前快照會用到的現金狀態
+  const activity = cashActivity({ trades: state.trades, dividends: state.dividends, lots: state.lots,
+    realized: state.realized, cashflows: state.cashflows, options: state.options });
+  const status = state.cashBalance ? cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, activity }) : null;
+  for (const currency of ["TWD", "USD"]) {
+    const st = status?.[currency];
+    form.appendChild(el("p", { class: st?.ok ? "row-sub" : "row-sub loss", text: currency + "：" + (!st ? "尚未確認"
+      : st.ok ? `${fmtMoney(st.amount, currency, 2)}（${st.source === "sinopac" ? "永豐自動" : "手動確認"}，${fmtDate(new Date(st.asOf))}）`
+      : "需要重新確認（超過期限、確認後有異動，或永豐自動餘額未更新）") }));
+  }
+
+  const bc = state.brokerCash;
+  const useSinopac = el("input", { type: "checkbox" });
+  useSinopac.checked = state.cashBalance?.twdSource === "sinopac";
+  if (bc) {
+    const pending = (bc.settlements || []).filter((r) => r.T >= 1).map((r) => `T+${r.T} ${fmtMoney(r.amount, "TWD")}`).join("、") || "無";
+    form.appendChild(el("p", { class: "row-sub", text:
+      `永豐交割戶（${fmtDate(new Date(bc.asOf))} 同步）：餘額 ${fmtMoney(bc.accBalance, "TWD")}，待交割 ${pending}，淨額 ${fmtMoney(bc.net, "TWD")}。` +
+      "第一次使用請先跟券商 App 的交割金額核對；正負號與時點尚未用真實帳戶驗證。" }));
+    form.appendChild(el("label", {}, [useSinopac, " 台幣現金改用永豐交割戶淨額（每天自動更新，不用再手動確認台幣）"]));
+  }
+
   const fields = {};
   for (const currency of ["TWD", "USD"]) {
-    fields[currency] = el("input", { id: "balance-" + currency, inputmode: "decimal", required: "" });
+    fields[currency] = el("input", { id: "balance-" + currency, inputmode: "decimal" });
+    const prior = state.cashBalance?.balances?.[currency];
+    if (typeof prior === "number") fields[currency].placeholder = "上次 " + prior;
     form.appendChild(el("div", { class: "field" }, [el("label", { for: "balance-" + currency, text: currency + " 淨現金餘額" }), fields[currency]]));
   }
+  const syncTwdField = () => {
+    fields.TWD.disabled = useSinopac.checked;
+    if (useSinopac.checked) fields.TWD.value = "";
+  };
+  useSinopac.addEventListener("change", syncTwdField);
+  syncTwdField();
   const confirmed = el("input", { type: "checkbox", required: "" });
   form.appendChild(el("label", {}, [confirmed, " 我已核對所有投資帳戶，包含現金負債"]));
-  const button = el("button", { type: "submit", class: "btn", text: "儲存當日餘額" });
-  const status = el("p", { class: "row-sub", role: "status" });
+  const button = el("button", { type: "submit", class: "btn", text: "儲存現金餘額" });
+  const statusLine = el("p", { class: "row-sub", role: "status" });
   const uid = session.uid;
   form.onsubmit = async event => {
     event.preventDefault(); button.disabled = true;
     try {
-      const value = validateCashBalance({ TWD: fields.TWD.value, USD: fields.USD.value, confirmed: confirmed.checked });
+      const value = validateCashBalance({ TWD: fields.TWD.value, USD: fields.USD.value, confirmed: confirmed.checked,
+        twdSource: useSinopac.checked ? "sinopac" : "manual" });
       if (!uid || session.uid !== uid) throw new Error("帳號已變更。");
       await setDoc(doc(db, "users", uid, "settings", "cashBalance"), value);
-      status.textContent = "已儲存，當天後續排程會採用；未重算之前的快照。";
-    } catch (err) { status.textContent = err.message; }
+      statusLine.textContent = "已儲存，後續排程的快照會採用；未重算之前的快照。";
+    } catch (err) { statusLine.textContent = err.message; }
     finally { button.disabled = false; }
   };
-  form.append(button, status);
+  form.append(button, statusLine);
   return el("section", { class: "box" }, [form]);
 }
 
@@ -3652,7 +3727,19 @@ function render() {
       view.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
         { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" });
     }
+    const age = syncAgeDays();
+    if (age !== null && age > SYNC_STALE_DAYS) {
+      view.prepend(el("div", { class: "flash flash-danger", role: "alert", text:
+        `已經 ${Math.floor(age)} 天沒有同步，持股、現價與快照都停在 ${fmtDate(new Date(Date.now() - age * DAY_MS))}。` +
+        "請到 GitHub → Actions 確認「Sync Trading Data」沒有被停用或持續失敗。" }));
+    }
     const issues = computeBook(state.trades).issues.filter(inMarket);
+    const wrongMarket = [...new Set(state.trades.filter((t) => guessMarket(t.symbol) && guessMarket(t.symbol) !== t.market)
+      .map((t) => `${t.symbol}（記成${t.market === "TW" ? "台股" : "美股"}）`))];
+    if (wrongMarket.length) {
+      view.prepend(el("div", { class: "flash", role: "status", text:
+        "可能選錯市場的交易：" + wrongMarket.join("、") + "。這些部位抓不到現價，只能用成本估值；請到「交易」頁刪除後以正確市場重新登錄。" }));
+    }
     const incomplete = state.positions.filter(p => p.totalCost === null).filter(inMarket);
     if (issues.length || incomplete.length) {
       view.prepend(el("div", { class: "flash", role: "status", text:
@@ -3664,6 +3751,14 @@ function render() {
   } catch (err) {
     view.replaceChildren(blankslate("資料需要核對", err.message));
   }
+}
+
+// 最近一次任何同步距今幾天。排程被 GitHub 停用時不會有任何通知，只能靠這裡看出來。
+const SYNC_STALE_DAYS = 3;
+function syncAgeDays() {
+  const times = state.syncMeta.map((m) => m.lastSyncAt).filter(Boolean);
+  if (!times.length) return null;
+  return (Date.now() - Math.max(...times.map((d) => d.getTime()))) / DAY_MS;
 }
 
 function renderSyncBadge() {
@@ -3679,7 +3774,10 @@ function renderSyncBadge() {
   const failed = state.syncMeta.filter((m) => !m.lastSuccess).map((m) => m.id);
   const partial = state.syncMeta.filter(m => m.lastStatus === "partial").map(m => m.id);
   const when = latest ? fmtDate(latest.lastSyncAt) : "—";
-  badge.textContent = failed.length ? `${when} · ${failed.join("/")} 失敗` :
+  const age = syncAgeDays();
+  const stale = age !== null && age > SYNC_STALE_DAYS;
+  badge.classList.toggle("stale", stale);
+  badge.textContent = stale ? `已 ${Math.floor(age)} 天未同步` : failed.length ? `${when} · ${failed.join("/")} 失敗` :
     partial.length ? `${when} · ${partial.join("/")} 部分更新` : `同步 ${when}`;
   badge.title = state.syncMeta.filter(m => m.lastError).map(m => m.id + "：" + m.lastError).join("\n");
 }

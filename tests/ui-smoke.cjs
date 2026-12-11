@@ -13,13 +13,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
     await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view"]) {
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
-      const names = [...source.matchAll(/export function (\w+)/g)].map(m => m[1]);
+      const names = [...source.matchAll(/export (?:async )?(?:function|const) (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
     }
     const source = fs.readFileSync("web/app.js", "utf8");
-    await page.addScriptTag({ content: fs.readFileSync("web/sectors.mjs", "utf8").replace(/export /g, "") + 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
+    await page.addScriptTag({ content: fs.readFileSync("web/sectors.mjs", "utf8").replace(/export /g, "") + fs.readFileSync("web/symbol-aliases.mjs", "utf8").replace(/export /g, "") + 'const session={owner:false,uid:"synthetic",email:"test@example.invalid"};const auth={currentUser:{emailVerified:true}};const OWNER_UID="owner";' +
       source.slice(source.indexOf("const state ="), source.indexOf('window.addEventListener("hashchange"')) + `
       state.ready=true;state.cashflowsLoaded=true;state.snapshotsLoaded=true;
       document.getElementById('authGate').classList.add('hidden');
@@ -157,6 +157,25 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.getByRole("button", { name: "確認當日選擇權估值" }).click();
     assert.match(await page.locator("#view").innerText(), /帳號已變更/);
     assert.equal(await page.evaluate(() => fakeWrites.length), 2);
+    // 現金表單：顯示永豐自動餘額與各幣別狀態，勾選後台幣欄停用並以 twdSource 儲存
+    await page.evaluate(() => {
+      session.uid = "synthetic";
+      const now = new Date().toISOString();
+      state.brokerCash = { currency: "TWD", accBalance: 100000, net: 83000, asOf: now, settlements: [{ T: 1, amount: -20000 }, { T: 2, amount: 3000 }] };
+      state.cashBalance = { balances: { TWD: 5, USD: 10 }, confirmed: true, asOf: now, source: "manual", twdSource: "manual" };
+      window.setDoc = async (ref, value) => { fakeWrites.push({ path: ref.path, value }); };
+      location.hash = "#/cashflows"; render();
+    });
+    assert.match(await page.locator("#view").innerText(), /永豐交割戶[\s\S]*淨額 NT\$83,000/);
+    assert.match(await page.locator("#view").innerText(), /USD：\$10\.00（手動確認/);
+    await page.getByLabel(/台幣現金改用永豐交割戶淨額/).check();
+    assert.equal(await page.getByLabel("TWD 淨現金餘額").isDisabled(), true);
+    await page.getByLabel("USD 淨現金餘額").fill("12");
+    await page.getByLabel("我已核對所有投資帳戶，包含現金負債").check();
+    await page.getByRole("button", { name: "儲存現金餘額" }).click();
+    assert.match(await page.locator("#view").innerText(), /已儲存/);
+    assert.deepEqual(await page.evaluate(() => [fakeWrites.at(-1).path, fakeWrites.at(-1).value.twdSource, fakeWrites.at(-1).value.balances]),
+      ["users/synthetic/settings/cashBalance", "sinopac", { TWD: null, USD: 12 }]);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ cases: results.length, errors, results }));
   } finally { await browser.close(); }

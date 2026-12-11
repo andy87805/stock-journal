@@ -333,7 +333,8 @@ document ID = broker 名稱（`"sinopac"` / `"schwab"` / `"calendar"`）。
 
 # 2026-09-16 個人操作紀錄補充
 
-- `users/{uid}/settings/cashBalance`：balances（TWD/USD 均為明確數字，可負數）、confirmed:true、asOf（ISO8601）、source:manual。表示使用者確認的投資帳戶整體淨現金，僅供相同台灣日期快照使用。
+- `users/{uid}/settings/cashBalance`：balances（TWD/USD 為明確數字，可負數；twdSource 為 sinopac 時 TWD 可為 null）、confirmed:true、asOf（ISO8601）、source:manual、twdSource（manual｜sinopac）。表示使用者確認的投資帳戶整體淨現金。手動數字最多沿用 31 天，且確認日（台北日期）之後該幣別只要有交易、配息、已實現、選擇權或未作廢的入出金就不再沿用；twdSource=sinopac 時台幣改用 `brokerCash/sinopac` 4 天內的淨額。任一幣別無可用數字時快照標為不完整，不以 0 代替。
+- `users/{uid}/brokerCash/sinopac`：由 `shioaji_sync.py` 寫入的永豐交割戶現金：currency:TWD、accBalance（交割戶餘額）、settlements（[{date, amount, T}]）、pending（T≥1 待交割合計）、net（accBalance + pending）、balanceDate、asOf、source:shioaji。待交割金額正數為應收、負數為應付（尚未以真實帳戶驗證，第一次使用請與券商 App 核對）。查詢失敗不寫入，同步狀態標為 partial。
 - 快照 schemaVersion=2 新增 cashValueTwd；cash 為確認原文檔或 null。complete=true 且所有來源可估值時 totalAssetsTwd=knownHoldingsValueTwd+cashValueTwd，否則 null；不是報酬率。
 
 - `users/{uid}/cashflows/{autoId}`：date（YYYY-MM-DD）、currency（TWD/USD）、direction（deposit/withdrawal）、amount（正數，最多兩位小數）、note、source（manual）、status（active/void）、createdAt，作廢追加 voidedAt。表示投資帳戶整體外部現金流，非券商間內部轉帳，非現金餘額。

@@ -14,9 +14,44 @@ def functions(path, names):
     exec(compile(tree, path, "exec"), namespace)
     return namespace
 
+class AliasParityTests(unittest.TestCase):
+    def test_python_aliases_match_web_module(self):
+        import re
+        web = (ROOT / "web/symbol-aliases.mjs").read_text(encoding="utf-8")
+        block = web[web.index("SYMBOL_ALIASES = {"):web.index("};", web.index("SYMBOL_ALIASES = {"))]
+        js = dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', block))
+        tree = ast.parse((ROOT / "sync/firestore_client.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "SYMBOL_ALIASES")
+        self.assertEqual(ast.literal_eval(node.value), js)
+        self.assertTrue(js)
+
 class SyncTests(unittest.TestCase):
     def setUp(self):
-        self.ns = functions("sync/shioaji_sync.py", {"_f", "_date_str", "build_positions", "weighted_entry_date", "_build_realized_window", "build_realized"})
+        self.ns = functions("sync/shioaji_sync.py", {"_f", "_date_str", "build_positions", "weighted_entry_date", "_build_realized_window", "build_realized", "build_broker_cash"})
+        self.ns.update(BROKER="sinopac")
+
+    def test_broker_cash_adds_pending_settlements_but_not_today(self):
+        api = SimpleNamespace(
+            account_balance=lambda account: SimpleNamespace(acc_balance=100000.0, date="2026-12-11", errmsg="", status="FetchStatus.Fetched"),
+            settlements=lambda account: [
+                SimpleNamespace(T=0, date=date(2026, 12, 11), amount=-5000.0),
+                SimpleNamespace(T=1, date=date(2026, 12, 12), amount=-20000.0),
+                SimpleNamespace(T=2, date=date(2026, 12, 15), amount=3000.0),
+            ],
+        )
+        cash = self.ns["build_broker_cash"](api, None, "2026-12-11T06:00:00+00:00")
+        self.assertEqual(cash["accBalance"], 100000.0)
+        self.assertEqual(cash["pending"], -17000.0)
+        self.assertEqual(cash["net"], 83000.0)
+        self.assertEqual(len(cash["settlements"]), 3)
+
+    def test_broker_cash_error_is_not_treated_as_zero(self):
+        api = SimpleNamespace(
+            account_balance=lambda account: SimpleNamespace(acc_balance=0.0, date="", errmsg="查詢失敗", status="Unfetch"),
+            settlements=lambda account: [],
+        )
+        with self.assertRaises(RuntimeError):
+            self.ns["build_broker_cash"](api, None, "x")
 
     def test_missing_position_details_stop_update(self):
         api = SimpleNamespace(

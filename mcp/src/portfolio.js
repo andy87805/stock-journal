@@ -2,6 +2,7 @@
 // 快照本身由 sync/snapshot_sync.py 用 App 同一套估值引擎算好，這裡只做分組與比例，
 // 不重算成本或損益，避免連接器跟 App 顯示的數字對不起來。
 import { SECTORS, isEtf } from "../../web/sectors.mjs";
+import { canonicalSymbol, symbolVariants } from "../../web/symbol-aliases.mjs";
 
 const DAY_MS = 86400000;
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -25,7 +26,9 @@ const sumOrNull = (values) => (values.some((v) => v === null) ? null : values.re
 // 同一檔在不同券商的部位合併成一筆；曝險看的是「這檔股票佔多少」，不是帳戶。
 export function buildHoldings(snapshot, names = {}) {
   const groups = new Map();
-  for (const h of snapshot.holdings || []) {
+  for (const raw of snapshot.holdings || []) {
+    // 舊快照可能把同一檔的不同寫法存成兩筆（BRKB / BRK/B），這裡合併
+    const h = { ...raw, symbol: canonicalSymbol(raw.market, raw.symbol) };
     const key = symbolKey(h.market, h.symbol);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(h);
@@ -33,6 +36,7 @@ export function buildHoldings(snapshot, names = {}) {
   const rows = [];
   for (const [key, list] of groups) {
     const first = list[0];
+    const name = symbolVariants(first.market, first.symbol).map((v) => names[symbolKey(first.market, v)]).find(Boolean) || null;
     const marketValue = sumOrNull(list.map((h) => num(h.marketValue)));
     const cost = sumOrNull(list.map((h) => num(h.cost)));
     const pnl = sumOrNull(list.map((h) => num(h.pnl)));
@@ -42,13 +46,13 @@ export function buildHoldings(snapshot, names = {}) {
     const priceTimes = list.map((h) => h.priceAt).filter(Boolean).sort();
     rows.push({
       symbol: first.symbol,
-      name: names[key] || null,
+      name,
       market: first.market,
       currency: first.currency,
       brokers: [...new Set(list.map((h) => h.broker).filter(Boolean))],
       sector: sectorOf(first.symbol),
       // App 的 isEtf 只認得少數美股 ETF；嘉信匯入的名稱多半帶 "ETF"，用來補判斷。
-      assetClass: isEtf(first.symbol, first.market) || /ETF\b/i.test(names[key] || "") ? "ETF" : "個股",
+      assetClass: isEtf(first.symbol, first.market) || /ETF\b/i.test(name || "") ? "ETF" : "個股",
       shares: round(sumOrNull(list.map((h) => num(h.shares))), 6),
       cost: round(cost),
       marketValue: round(marketValue),

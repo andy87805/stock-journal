@@ -41,6 +41,18 @@ def symbol_key(market: str, symbol: str) -> str:
     return f"{market}:{str(symbol).replace('/', '-')}"
 
 
+# 同一檔證券在不同來源的寫法，讀取時換成統一代號。必須跟 web/symbol-aliases.mjs 一致
+# （tests/test_sync.py 會比對）。只在讀取時換，Firestore 原始資料不改。
+SYMBOL_ALIASES = {
+    "US:BRKB": "BRK/B",
+}
+
+
+def canonical_symbol(market: str, symbol: str) -> str:
+    raw = str(symbol or "")
+    return SYMBOL_ALIASES.get(f"{market}:{raw}", raw)
+
+
 def _parse_service_account(raw):
     """接受 base64 或原始 JSON。
 

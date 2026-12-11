@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import vm from "node:vm";
 import { pathToFileURL } from "node:url";
-import { cashForSnapshot } from "../web/cash-balance.mjs";
+import { cashForSnapshot, cashActivity } from "../web/cash-balance.mjs";
 import { optionValue } from "../web/option-marks.mjs";
+import { canonicalSymbol } from "../web/symbol-aliases.mjs";
 
 // Reuse the PWA accounting engine; fail if its extraction boundaries change.
 const source = fs.readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
@@ -15,7 +16,8 @@ export function valueSnapshot(data, now = new Date()) {
   const context = vm.createContext({ Date, DAY_MS: 86400000, positionKey: t => t.market + ":" + t.symbol });
   vm.runInContext(engine, context);
   const issues = [];
-  const trades = (data.trades || []).map(t => ({ ...t, tradeDate: new Date(t.tradeDate) }));
+  // 同一檔的不同寫法先合併，跟 App 的 normalizeTrade 一致
+  const trades = (data.trades || []).map(t => ({ ...t, symbol: canonicalSymbol(t.market || "TW", t.symbol), tradeDate: new Date(t.tradeDate) }));
   if (trades.some(t => !Number.isFinite(+t.tradeDate) || +t.tradeDate > +now)) throw Error("Invalid trade date");
   const book = context.computeBook(trades);
   issues.push(...book.issues.map(i => i.symbol + ":" + i.message));
@@ -49,8 +51,8 @@ export function valueSnapshot(data, now = new Date()) {
   if (optionValues.some(v => v === null)) issues.push("選擇權市值或換算匯率不完整");
   if (values.some(v => v === null)) issues.push("估值或匯率不完整");
   // Cash is not inferred from trade proceeds or settlements.
-  const cash = cashForSnapshot(data.cashBalance, now);
-  if (!cash) issues.push("缺少當日確認的現金餘額，非完整總資產");
+  const cash = cashForSnapshot(data.cashBalance, now, { brokerCash: data.brokerCash || null, activity: cashActivity(data) });
+  if (!cash) issues.push("缺少可用的現金餘額（手動確認超過 31 天、確認後有交易或配息，或永豐自動餘額未更新），非完整總資產");
   const cashTwd = cash ? (cash.balances.USD === 0 ? cash.balances.TWD : fx ? cash.balances.TWD + cash.balances.USD * fx.rate : null) : null;
   if (cash && cashTwd === null) issues.push("現金換算缺少有效匯率");
   if ((data.positions || []).some(p => p.cond && p.cond !== "Cash")) issues.push("融資融券負債與擔保品尚未完整估值");

@@ -816,6 +816,24 @@ svg.chart {
   white-space: nowrap;
 }
 
+.sync-badge.stale {
+  color: var(--danger, #cf222e);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.form-error {
+  color: var(--danger);
+  font-size: 13px;
+  min-height: 1em;
+  margin: 4px 0 8px;
+}
+
+.flash-danger {
+  border-color: color-mix(in srgb, var(--danger, #cf222e) 45%, transparent);
+  background: color-mix(in srgb, var(--danger, #cf222e) 10%, transparent);
+}
+
 .section-title {
   font-size: 12px;
   font-weight: 600;

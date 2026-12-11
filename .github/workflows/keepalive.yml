@@ -1,0 +1,27 @@
+name: Keep scheduled sync alive
+
+# GitHub 會在公開 repo 連續 60 天沒有提交時自動停用所有排程 workflow，而且不會通知。
+# 2026-11-16 就因此停了 25 天沒同步、沒快照。
+# 這裡每月用 API 重新啟用排程（不產生提交），重設 60 天計時，連自己一起續命。
+on:
+  schedule:
+    # 每月 1 日與 15 日 03:17 UTC；避開整點，GitHub 整點排程常延遲
+    - cron: "17 3 1,15 * *"
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for wf in sync-data.yml keepalive.yml; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$wf/enable"
+            echo "$wf enabled"
+          done

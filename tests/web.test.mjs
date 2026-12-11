@@ -8,16 +8,52 @@ import { recordImport } from "../web/import-history.mjs";
 import { valueSnapshot } from "../sync/value_snapshot.mjs";
 import { buildPersonalBackup, PERSONAL_COLLECTIONS } from "../web/account-backup.mjs";
 import { validateCashflow, cashflowTotals } from "../web/cashflows.mjs";
-import { validateCashBalance, cashForSnapshot } from "../web/cash-balance.mjs";
+import { validateCashBalance, cashForSnapshot, cashActivity, cashStatus } from "../web/cash-balance.mjs";
+import { canonicalSymbol, symbolVariants, SYMBOL_ALIASES } from "../web/symbol-aliases.mjs";
+import { guessMarket, checkManualTrade } from "../web/trade-form.mjs";
 
-test("cash balance requires explicit zero and same Taiwan date", () => {
+test("cash balance requires explicit zero and carries forward only while nothing changed", () => {
   const now = new Date("2026-09-16T04:00:00Z");
   const cash = validateCashBalance({ TWD: "100", USD: "-2.50", confirmed: true }, now);
   assert.equal(cashForSnapshot(cash, now).balances.USD, -2.5);
-  assert.equal(cashForSnapshot(cash, new Date("2026-09-16T16:00:00Z")), null);
+  // 隔天、兩週後仍沿用，並標示確認時間
+  const later = cashForSnapshot(cash, new Date("2026-09-30T04:00:00Z"));
+  assert.equal(later.balances.TWD, 100);
+  assert.equal(later.sources.USD.asOf, now.toISOString());
+  // 超過 31 天不再沿用
+  assert.equal(cashForSnapshot(cash, new Date("2026-10-18T04:00:00Z")), null);
+  // 確認時間之前的快照不能用
   assert.equal(cashForSnapshot(cash, new Date("2026-09-16T03:00:00Z")), null);
+  // 確認後有美元配息：現金已變，不沿用；確認當天的事件視為已含在確認裡
+  const at = new Date("2026-09-20T04:00:00Z");
+  assert.equal(cashForSnapshot(cash, at, { activity: cashActivity({ dividends: [{ currency: "USD", payDate: "2026-09-18T00:00:00Z" }] }) }), null);
+  assert.ok(cashForSnapshot(cash, at, { activity: cashActivity({ dividends: [{ currency: "USD", payDate: "2026-09-16T00:00:00Z" }] }) }));
+  assert.ok(cashForSnapshot(cash, at, { activity: cashActivity({ cashflows: [{ currency: "USD", date: "2026-09-18", status: "void" }] }) }));
+  assert.equal(cashForSnapshot(cash, at, { activity: cashActivity({ trades: [{ market: "TW", tradeDate: new Date("2026-09-19T00:00:00Z") }] }) }), null);
+  // 台北 9/17 午夜存成 9/16 16:00Z：仍是確認後的隔天，要判定為有異動
+  assert.equal(cashForSnapshot(cash, at, { activity: cashActivity({ trades: [{ market: "TW", tradeDate: "2026-09-16T16:00:00+00:00" }] }) }), null);
+  // 台北 9/16 午夜存成 9/15 16:00Z：確認當天，視為已含在確認裡
+  assert.ok(cashForSnapshot(cash, at, { activity: cashActivity({ trades: [{ market: "TW", tradeDate: "2026-09-15T16:00:00Z" }] }) }));
   assert.throws(() => validateCashBalance({ TWD: "", USD: "0", confirmed: true }));
   assert.throws(() => validateCashBalance({ TWD: "0", USD: "0", confirmed: false }));
+});
+
+test("TWD can follow the Sinopac net balance only when the user opted in and it is fresh", () => {
+  const now = new Date("2026-09-16T04:00:00Z");
+  const cash = validateCashBalance({ TWD: "", USD: "10", confirmed: true, twdSource: "sinopac" }, now);
+  assert.equal(cash.balances.TWD, null);
+  const brokerCash = { currency: "TWD", net: 83000, asOf: "2026-09-20T06:00:00Z" };
+  const at = new Date("2026-09-20T07:00:00Z");
+  const tradesAfter = cashActivity({ lots: [{ currency: "TWD", tradeDate: "2026-09-18T00:00:00Z" }] });
+  const result = cashForSnapshot(cash, at, { brokerCash, activity: tradesAfter });
+  assert.equal(result.balances.TWD, 83000);
+  assert.equal(result.sources.TWD.source, "sinopac");
+  assert.equal(cashForSnapshot(cash, new Date("2026-09-25T07:00:00Z"), { brokerCash }), null);
+  assert.equal(cashForSnapshot(cash, at), null);
+  const status = cashStatus(cash, at, { brokerCash });
+  assert.deepEqual([status.TWD.ok, status.TWD.amount, status.USD.ok], [true, 83000, true]);
+  assert.equal(cashStatus(cash, at).TWD.ok, false);
+  assert.throws(() => validateCashBalance({ TWD: "", USD: "10", confirmed: true }));
 });
 
 test("complete valuation includes verified cash but excludes unresolved options", () => {
@@ -196,6 +232,7 @@ const ctx = vm.createContext({
   state: { personalQuotes: {}, quotes: {} },
   parseDate: value => value ? new Date(value) : null,
   symbolKey: (market, symbol) => market + ":" + symbol,
+  symbolVariants, canonicalSymbol,
 });
 vm.runInContext(section("const SCHWAB_ACTIONS", "const BATCH_LIMIT"), ctx);
 vm.runInContext(section("function computeBook(", "const marketValue ="), ctx);
@@ -585,4 +622,39 @@ test("changing accounts between batches stops remaining writes", async () => {
   vm.runInContext(section("async function commitInBatches(", "async function importSchwab("), c);
   await assert.rejects(c.commitInBatches([{ ref: "one", data: {} }, { ref: "two", data: {} }]), /帳號/);
   assert.equal(commits, 1);
+});
+
+test("symbol aliases merge the same security and ignore lists cover every spelling", () => {
+  assert.equal(canonicalSymbol("US", "BRKB"), "BRK/B");
+  assert.equal(canonicalSymbol("US", "BRK/B"), "BRK/B");
+  assert.equal(canonicalSymbol("TW", "BRKB"), "BRKB");
+  assert.deepEqual(symbolVariants("US", "BRK/B").sort(), ["BRK/B", "BRKB"]);
+  assert.deepEqual(symbolVariants("US", "AAPL"), ["AAPL"]);
+  for (const target of Object.values(SYMBOL_ALIASES)) assert.equal(SYMBOL_ALIASES["US:" + target], undefined, "alias chains are not allowed");
+  const day = "2026-01-05T00:00:00Z";
+  const snap = valueSnapshot({ trades: [
+    { symbol: "BRKB", market: "US", currency: "USD", broker: "schwab", side: "buy", quantity: 8, price: 400, fee: 0, tradeDate: day },
+    { symbol: "BRK/B", market: "US", currency: "USD", broker: "schwab", side: "buy", quantity: 2, price: 450, fee: 0, tradeDate: day },
+  ], quotes: { "US:BRK-B": { price: 500, updatedAt: "2026-01-06T00:00:00Z" } } }, new Date("2026-01-06T01:00:00Z"));
+  assert.equal(snap.holdings.length, 1);
+  assert.equal(snap.holdings[0].symbol, "BRK/B");
+  assert.equal(snap.holdings[0].shares, 10);
+  assert.equal(snap.holdings[0].marketValue, 5000);
+});
+
+test("manual trade form guesses market and flags likely mistakes", () => {
+  assert.equal(guessMarket("2330"), "TW");
+  assert.equal(guessMarket("00937B"), "TW");
+  assert.equal(guessMarket("AIPO"), "US");
+  assert.equal(guessMarket("BRK/B"), "US");
+  assert.equal(guessMarket(""), null);
+  const base = { symbol: "AIPO", market: "TW", side: "buy", quantity: 55, price: 27.5, fee: 0, tax: 0, date: "2026-12-01" };
+  assert.match(checkManualTrade(base, 0).warnings[0], /看起來是美股/);
+  assert.deepEqual(checkManualTrade({ ...base, market: "US" }, 0), { errors: [], warnings: [] });
+  assert.ok(checkManualTrade({ ...base, symbol: "2330", quantity: 1.5 }, 0).errors.includes("台股股數必須是整數"));
+  assert.deepEqual(checkManualTrade({ ...base, market: "US", quantity: 0.0415 }, 0).errors, []);
+  assert.match(checkManualTrade({ ...base, market: "US", side: "sell", quantity: 10 }, 5).warnings[0], /超過目前已知持股 5 股/);
+  assert.deepEqual(checkManualTrade({ ...base, market: "US", side: "sell", quantity: 5 }, 5).warnings, []);
+  assert.ok(checkManualTrade({ ...base, price: 0 }, 0).errors.includes("成交價要大於 0"));
+  assert.ok(checkManualTrade({ ...base, date: "2999-01-01" }, 0).errors.includes("日期不能是未來"));
 });

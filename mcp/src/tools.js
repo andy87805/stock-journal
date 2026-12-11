@@ -10,6 +10,7 @@ import {
   snapshotOnOrBefore,
   symbolKey,
 } from "./portfolio.js";
+import { symbolVariants } from "../../web/symbol-aliases.mjs";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "格式為 YYYY-MM-DD");
@@ -46,7 +47,7 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
     const [snap] = date ? [await db.getUserDoc("assetSnapshots", date)] : await db.latestUserDocs("assetSnapshots", 1);
     if (!snap) return { db, snap: null, names: {} };
     snap.date ??= snap.id;
-    const keys = [...new Set((snap.holdings || []).map((h) => symbolKey(h.market, h.symbol)))];
+    const keys = [...new Set((snap.holdings || []).flatMap((h) => symbolVariants(h.market, h.symbol).map((s) => symbolKey(h.market, s))))];
     return { db, snap, names: await db.symbolNames(keys) };
   };
 
@@ -126,7 +127,7 @@ export function buildServer({ props, origin, now = () => new Date(), fetchImpl =
         return fail(`目前只有 ${latest.date} 一份資產快照，還沒有可比較的歷史。快照每個交易日自動累積，約一週後就能比較週變化。`);
       }
       const gapDays = Math.round((Date.parse(latest.date) - Date.parse(older.date)) / 86400000);
-      const keys = [...new Set([...(older.holdings || []), ...(latest.holdings || [])].map((h) => symbolKey(h.market, h.symbol)))];
+      const keys = [...new Set([...(older.holdings || []), ...(latest.holdings || [])].flatMap((h) => symbolVariants(h.market, h.symbol).map((s) => symbolKey(h.market, s))))];
       const names = await db.symbolNames(keys);
       return json({
         ...compareSnapshots(older, latest, names),

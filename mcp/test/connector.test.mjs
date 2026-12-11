@@ -169,3 +169,12 @@ test("allocation changes reach past a long sync gap instead of claiming no histo
   assert.match(data.warning, /同步中斷/);
   assert.equal(data.history.length, 2);
 });
+
+test("aliased spellings of one security merge, keeping whichever name exists", () => {
+  const s = snapshot("2026-12-10", [H("BRKB", "US", "USD", "schwab", 8, 3200, 4000), H("BRK/B", "US", "USD", "schwab", 2, 800, 1000)]);
+  const rows = buildHoldings(s, { "US:BRKB": "Berkshire Hathaway Class B" });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].symbol, "BRK/B");
+  assert.equal(rows[0].shares, 10);
+  assert.equal(rows[0].name, "Berkshire Hathaway Class B");
+});

@@ -25,7 +25,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 BROKER = "sinopac"
 MARKET = "TW"
@@ -264,6 +264,42 @@ def _build_realized_window(api, account, begin, end):
     return records, closed_lots
 
 
+def build_broker_cash(api, account, now_iso):
+    """永豐交割戶餘額與待交割款（T+1、T+2）。
+
+    淨現金 = 交割戶餘額 + 尚未交割的款項。待交割金額依 Shioaji 文件：正數是應收、
+    負數是應付。T（當日）的款項在早上交割後已反映在餘額裡，同步在收盤後跑，所以不重複加。
+    這個正負號與時點沒有用真實帳戶驗證過，App 的現金表單會把原始數字顯示出來，
+    使用者第一次要跟券商 App 核對，確認後才勾選改用自動餘額。
+    """
+    bal = api.account_balance(account)
+    status = str(getattr(bal, "status", "")).split(".")[-1]
+    if getattr(bal, "errmsg", "") or status not in ("", "Fetched"):
+        raise RuntimeError(f"交割戶餘額查詢失敗：{getattr(bal, 'errmsg', '') or status}")
+    balance = _f(getattr(bal, "acc_balance", None), None)
+    if balance is None:
+        raise RuntimeError("交割戶餘額沒有數值")
+    rows = []
+    for row in api.settlements(account) or []:
+        t = int(getattr(row, "T", -1))
+        amount = _f(getattr(row, "amount", None), None)
+        if t < 0 or amount is None:
+            raise RuntimeError("待交割資料格式不符")
+        rows.append({"T": t, "date": _date_str(getattr(row, "date", None)), "amount": amount})
+    pending = sum(r["amount"] for r in rows if r["T"] >= 1)
+    return {
+        "broker": BROKER,
+        "currency": CURRENCY,
+        "accBalance": balance,
+        "balanceDate": str(getattr(bal, "date", "") or ""),
+        "settlements": rows,
+        "pending": pending,
+        "net": balance + pending,
+        "asOf": now_iso,
+        "source": "shioaji",
+    }
+
+
 def generate_dry_run_data():
     today = date.today()
     positions = [
@@ -441,13 +477,25 @@ def main():
             upsert_quote(db, MARKET, quote["symbol"], quote["price"], BROKER)
         print(f"[shioaji_sync] 現價 {len(quotes)} 檔")
 
+        # 現金查詢失敗不影響持股同步：快照只會因為沒有當日自動餘額而回到手動確認值
+        cash_error = None
+        try:
+            cash = build_broker_cash(api, account, datetime.now(timezone.utc).isoformat())
+            root.collection("brokerCash").document(BROKER).set(cash)
+            print("[shioaji_sync] 交割戶餘額與待交割款已更新（金額不輸出到日誌）")
+        except Exception as exc:
+            cash_error = f"交割戶餘額未更新：{type(exc).__name__}"
+            print(f"[shioaji_sync] {cash_error}: {exc}", file=sys.stderr)
+
         no_entry = [r["symbol"] for r in realized if r["holdingDays"] is None]
         if no_entry:
             print(f"[shioaji_sync] 這些平倉紀錄拿不到進場日，持有天數留空: {', '.join(no_entry)}")
 
-        set_sync_meta(root, BROKER, True,
-                      f"{len(incomplete)} 檔券商成本待補，未計入估值" if incomplete else None,
-                      status="partial" if incomplete else "success")
+        notes = [f"{len(incomplete)} 檔券商成本待補，未計入估值"] if incomplete else []
+        if cash_error:
+            notes.append(cash_error)
+        set_sync_meta(root, BROKER, True, "；".join(notes) or None,
+                      status="partial" if notes else "success")
 
         try:
             api.logout()
