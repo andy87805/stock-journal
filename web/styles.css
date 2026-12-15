@@ -1095,3 +1095,48 @@ label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 1
 }
 /* 縮到最小字級仍放不下時（極窄的卡片），以「…」收尾而不是直接切掉半個數字 */
 .stat .value > div { overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 總覽新版：開頭一句話是全頁唯一的焦點，其餘數字排成帳本 =====
+   顏色全部沿用 Primer 變數；數字用一般字型加等寬數字，對得齊但不像程式碼。 */
+.ov-top { margin-bottom: 16px; }
+.ov-head { margin: 8px 0 22px; }
+@media (min-width: 900px) {
+  .ov-top { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(340px, .9fr); gap: 40px; align-items: start; }
+  .ov-top .ov-head { margin: 18px 0 0; }
+  .ov-top .ov-ledger { margin-bottom: 0; }
+}
+.ov-hero { margin: 0; font-size: clamp(24px, 5.6vw, 40px); line-height: 1.28; font-weight: 400;
+  letter-spacing: -.02em; color: var(--fg-muted); text-wrap: balance; max-width: 22em; }
+.ov-hero strong, .ov-hero .ov-change { color: var(--fg); }
+.ov-num { font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.025em; white-space: nowrap; }
+.ov-hero .ov-change.gain, .ov-hero .ov-change.gain .ov-num { color: var(--danger); }
+.ov-hero .ov-change.loss, .ov-hero .ov-change.loss .ov-num { color: var(--success); }
+.ov-change { white-space: nowrap; }
+.ov-candle { display: inline-block; width: .38em; height: .95em; margin: 0 .22em 0 .06em; vertical-align: -.1em; }
+.ov-sub { margin: 14px 0 0; font-size: 14px; line-height: 1.65; color: var(--fg-muted); max-width: 36em; }
+.ov-warn { margin: 6px 0 0; font-size: 13px; color: var(--attention); }
+
+.ov-ledger { padding: 4px 0; }
+.ov-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 13px 18px;
+  border-bottom: 1px solid var(--border-muted); }
+.ov-row:last-child { border-bottom: 0; }
+.ov-row-label { min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 14px; color: var(--fg); }
+.ov-row-label small { font-size: 12px; line-height: 1.45; color: var(--fg-subtle); overflow-wrap: anywhere; }
+.ov-row-value { flex: none; text-align: right; font-size: 17px; line-height: 1.35; }
+.ov-row-value.gain { color: var(--danger); }
+.ov-row-value.loss { color: var(--success); }
+
+.ov-switch { margin: 28px 0 8px; text-align: center; }
+.btn-link { background: none; border: 0; padding: 6px 8px; font: inherit; font-size: 13px; color: var(--fg-muted);
+  cursor: pointer; border-radius: 8px; transition: color .2s, background-color .2s; }
+.btn-link:hover { color: var(--accent); background: var(--soft); }
+
+.view-enter .ov-head, .view-enter .ov-row { animation: card-rise .8s var(--bounce) both;
+  animation-delay: calc(min(var(--i, 0), 12) * 40ms); }
+@media (max-width: 600px) {
+  .ov-row { padding: 12px 14px; }
+  .ov-row-value { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .view-enter .ov-head, .view-enter .ov-row { animation: none; }
+}

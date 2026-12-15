@@ -31,6 +31,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.symbols={'TW:2330':{name:'台積電'},'TW:0050':{name:'元大台灣50'}};
       state.realized=[100,-40,200,-80,120].map((pnl,i)=>({symbol:'TEST',market:'TW',currency:'TWD',sellDate:new Date(2026,i,12),pnl,entryCost:100}));
     ` });
+    // 總覽新版／原版切換：預設新版，切到原版是六張卡片，再切回來
+    await page.evaluate(() => { location.hash = "#/"; render(); });
+    assert.equal(await page.locator(".ov-hero").count(), 1);
+    await page.getByRole("button", { name: /換回原版總覽/ }).click();
+    assert.equal(await page.locator(".ov-hero").count(), 0);
+    assert.ok(await page.locator("#view .stat-grid .stat").count() >= 3);
+    await page.getByRole("button", { name: "改用新版總覽" }).click();
+    assert.equal(await page.locator(".ov-hero").count(), 1);
     // 數量加減：+ 兩次、− 一次，小計跟著成交價更新；通知會出現在畫面上
     await page.evaluate(() => { location.hash = "#/ledger"; render(); toggleTradeForm(); });
     await page.locator('#tradeForm input[placeholder="成交價"]').fill("10");
@@ -216,7 +224,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.snapshots = [{ date: "2000-01-01", holdings: [{ symbol: "0050", market: "TW", currency: "TWD", shares: 100, marketValue: 4000 }] }];
       location.hash = "#/"; render();
     });
-    assert.match(await page.locator("#view").innerText(), /較 01-01 價格變動[\s\S]*NT\$500/);
+    assert.match(await page.locator("#view").innerText(), /比 01\/01 多 NT\$500/);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
     // 分拆核對：交易紀錄頁上方填比例與零股現金，確認後黃字消失
     await page.evaluate(() => {

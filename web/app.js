@@ -1918,7 +1918,7 @@ function enhanceView(view, route, routeChanged) {
   fitStatValues(view);
   const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   if (routeChanged && !reduce) {
-    [...view.querySelectorAll(".stat, .box, .flash")].forEach((n, i) => n.style.setProperty("--i", i));
+    [...view.querySelectorAll(".stat, .box, .flash, .ov-head, .ov-row")].forEach((n, i) => n.style.setProperty("--i", i));
     view.classList.remove("view-enter");
     view.offsetWidth;
     view.classList.add("view-enter");
@@ -1934,6 +1934,13 @@ function enhanceView(view, route, routeChanged) {
       rollMemory.set(key, to);
       if (!routeChanged && from !== undefined) rollText(line, from, to);
     });
+  }
+  for (const node of view.querySelectorAll("[data-roll]")) {
+    const key = `${route}|${node.dataset.roll}`;
+    const to = node.textContent;
+    const from = rollMemory.get(key);
+    rollMemory.set(key, to);
+    if (!routeChanged && from !== undefined) rollText(node, from, to);
   }
 }
 
@@ -2175,7 +2182,26 @@ function viewDashboard() {
         : `${manualDividends.length} 筆紀錄`
     ),
   ]);
-  frag.appendChild(grid);
+  if (overviewLayout() === "classic") {
+    frag.appendChild(grid);
+  } else {
+    frag.appendChild(el("div", { class: "ov-top" }, [overviewHero({
+      valueText: Object.keys(value).length ? [].concat(tileValue(value)) : null,
+      daily, returnPct, valuedCount: positions.length - missingQuotes, missingQuotes,
+    }), overviewLedger([
+      { label: "持股成本", value: tileValue(cost), note: `${positions.length} 檔` },
+      { label: "未實現損益", value: Object.keys(unreal).length ? tileValue(unreal) : "—", cls: tileClass(unreal),
+        note: missingQuotes ? `${missingQuotes} 檔沒有現價，未計入` : "全部持股都有現價" },
+      { label: `${thisYear} 已實現`, value: tileValue(realizedYear), cls: tileClass(realizedYear),
+        note: hasSinopacRealized ? "台股已含持有期間配息" : null },
+      { label: "累計已實現", value: tileValue(realizedAll), cls: tileClass(realizedAll),
+        note: `${lots.length} 筆平倉` + (hasSinopacRealized ? "，台股已含配息" : "") },
+      { label: "累計配息", value: tileValue(dividendTotal),
+        note: brokerDividendCount
+          ? `永豐 ${brokerDividendCount} 檔沒有發放日期，其中 ${[].concat(tileValue(dividendsInPnl)).join("、")} 已含在損益裡，勿重複相加；手動 ${manualDividends.length} 筆`
+          : `${manualDividends.length} 筆紀錄` },
+    ])]));
+  }
 
   if (crossCurrency) frag.appendChild(converted ? fxAppliedNote() : fxMissingNote());
 
@@ -2210,7 +2236,83 @@ function viewDashboard() {
     )
   );
 
+  frag.appendChild(el("p", { class: "ov-switch" }, [
+    el("button", { type: "button", class: "btn-link",
+      text: overviewLayout() === "classic" ? "改用新版總覽" : "換回原版總覽（六張卡片）",
+      onclick: () => { setOverviewLayout(overviewLayout() === "classic" ? "new" : "classic"); render(); } }),
+  ]));
+
   return frag;
+}
+
+/* ---------- 總覽新版：一句話開頭 + 帳本式清單 ---------- */
+
+// 版面偏好存在這台裝置上；原版六張卡片的程式完整保留，隨時可以換回去
+// 瀏覽器不讓存（無痕模式等）時退回記在記憶體，切換仍然有效，只是重開 App 會回到新版
+const OVERVIEW_LAYOUT_KEY = "sj-overview-layout";
+let overviewLayoutMemory = null;
+function overviewLayout() {
+  let stored = overviewLayoutMemory;
+  try { stored = localStorage.getItem(OVERVIEW_LAYOUT_KEY) ?? stored; } catch { /* 用記憶體的值 */ }
+  return stored === "classic" ? "classic" : "new";
+}
+function setOverviewLayout(v) {
+  overviewLayoutMemory = v;
+  try { localStorage.setItem(OVERVIEW_LAYOUT_KEY, v); } catch { /* 只影響這次 */ }
+}
+
+// 一根小 K 棒：紅漲綠跌，跟 App 標誌同一個造型
+function candleGlyph(change) {
+  const up = change > 0, flat = change === 0;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 12 28");
+  svg.setAttribute("class", `ov-candle ${flat ? "muted" : up ? "gain" : "loss"}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = `<rect x="5.25" y="1" width="1.5" height="26" rx=".75" fill="currentColor"/>` +
+    `<rect x="1" y="${up ? 6 : 9}" width="10" height="${flat ? 2 : 13}" rx="2" fill="currentColor"/>`;
+  return svg;
+}
+
+function overviewHero({ valueText, daily, returnPct, valuedCount, missingQuotes }) {
+  const line = el("h1", { class: "ov-hero" });
+  if (!valueText) {
+    line.append("還沒有可估值的持股");
+  } else {
+    line.append("持股市值 ");
+    valueText.forEach((t, i) => {
+      if (i) line.append("、");
+      line.appendChild(el("strong", { class: "ov-num", "data-roll": `hero-value-${i}`, text: t }));
+    });
+    if (daily) {
+      const change = daily.changeTwd;
+      line.append("，");
+      line.appendChild(el("span", { class: `ov-change ${pnlClass(change)}` }, [
+        candleGlyph(change),
+        `比 ${daily.since.slice(5).replace("-", "/")} ${change > 0 ? "多" : change < 0 ? "少" : "持平"} `,
+        change ? el("span", { class: "ov-num", "data-roll": "hero-change", text: fmtMoney(Math.abs(change), "TWD") }) : null,
+      ]));
+    }
+  }
+  const facts = [];
+  if (returnPct !== null) facts.push(`有現價的持股報酬率 ${returnPct > 0 ? "+" : ""}${fmtNum(returnPct, 1)}%`);
+  if (daily) facts.push(`今天價格變動 ${daily.changePct > 0 ? "+" : ""}${fmtNum(daily.changePct, 2)}%，涵蓋 ${daily.covered} 檔` +
+    (daily.skipped ? `（${daily.skipped} 檔無法比較）` : "") + "，不含當日買賣與匯率");
+  const sub = el("p", { class: "ov-sub", text: facts.join("；") + (facts.length ? "。" : "") });
+  const warn = missingQuotes
+    ? el("p", { class: "ov-warn", text: `${missingQuotes} 檔沒有現價，沒有算進市值；另外 ${valuedCount} 檔已估值。` })
+    : null;
+  return el("section", { class: "ov-head" }, [line, sub, warn]);
+}
+
+function overviewLedger(rows) {
+  return el("div", { class: "box ov-ledger" }, rows.map((r) => {
+    const lines = [].concat(r.value);
+    return el("div", { class: "ov-row" }, [
+      el("div", { class: "ov-row-label" }, [el("span", { text: r.label }), r.note ? el("small", { text: r.note }) : null]),
+      el("div", { class: `ov-row-value ${r.cls || ""}` },
+        lines.map((t, i) => el("div", { class: "ov-num", "data-roll": `ledger-${r.label}-${i}`, text: t }))),
+    ]);
+  }));
 }
 
 const brokerLabel = { sinopac: "永豐", schwab: "嘉信", manual: "手動" };
