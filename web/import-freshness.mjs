@@ -20,6 +20,17 @@ export function latestImportProblem(runs = []) {
     wroteNothing: failed.status === "interrupted" && !failed.audit };
 }
 
+// 會讓每日快照停擺的匯入紀錄；規則和 sync/snapshot_sync.py 的 blocking_imports 相同。
+export function blockingImports(runs = []) {
+  const done = runs.filter((r) => r.status === "completed");
+  return runs.filter((r) => {
+    if (["undoing", "undo_partial"].includes(r.status)) return true;
+    if (!["running", "interrupted"].includes(r.status) || (r.status === "interrupted" && !r.audit)) return false;
+    return !done.some((d) => d.source === r.source && String(d.startedAt ?? "") > String(r.startedAt ?? "") &&
+      (d.sourceRows || 0) >= (r.sourceRows || 0));
+  });
+}
+
 export function schwabImportFreshness({ runs = [], trades = [] } = {}, now = new Date()) {
   const times = [
     ...runs.filter((r) => r.source === "schwab-json" && r.status === "completed").map((r) => time(r.endedAt ?? r.startedAt)),

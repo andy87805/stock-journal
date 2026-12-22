@@ -132,3 +132,14 @@ test("latest unfinished Schwab import is reported with its reason", async () => 
   assert.deepEqual(latestImportProblem([ok, failed]), { status: "interrupted", startedAt: failed.startedAt, error: failed.error, wroteNothing: true });
   assert.equal(latestImportProblem([failed, { ...ok, startedAt: "2026-12-12T00:00:00Z", endedAt: "2026-12-12T00:01:00Z" }]), null);
 });
+
+test("後來成功補匯過的中斷匯入不再擋快照；撤銷到一半的仍要處理", async () => {
+  const { blockingImports } = await import("../web/import-freshness.mjs");
+  const run = (status, day, sourceRows = 10, extra = {}) => ({ source: "schwab-json", status, sourceRows,
+    startedAt: `2026-12-${day}T00:00:00Z`, audit: { newRecords: 1 }, ...extra });
+  assert.deepEqual(blockingImports([run("interrupted", 10), run("completed", 11)]), []);
+  assert.equal(blockingImports([run("interrupted", 10), run("completed", 11, 5)]).length, 1);
+  assert.equal(blockingImports([run("completed", 10), run("interrupted", 11)]).length, 1);
+  assert.deepEqual(blockingImports([run("interrupted", 11, 10, { audit: null })]), []);
+  assert.equal(blockingImports([run("undo_partial", 10), run("completed", 11)]).length, 1);
+});

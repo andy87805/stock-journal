@@ -145,6 +145,19 @@ class ReminderTests(unittest.TestCase):
         self.assertIn("還沒有", self.ns["schwab_import_notice"]([], True, now))
 
 
+class SnapshotGateTests(unittest.TestCase):
+    def test_superseded_interrupted_import_does_not_block(self):
+        blocks = functions("sync/snapshot_sync.py", {"blocking_imports"})["blocking_imports"]
+        run = lambda status, day, rows=10, **kw: {"source": "schwab-json", "status": status,
+            "startedAt": f"2026-12-{day}T00:00:00Z", "sourceRows": rows, "audit": {"newRecords": 1}, **kw}
+        self.assertEqual(blocks([run("interrupted", 10), run("completed", 11)]), [])
+        self.assertEqual(blocks([run("running", 10), run("completed", 11, 12)]), [])
+        self.assertEqual(len(blocks([run("interrupted", 10), run("completed", 11, 5)])), 1)
+        self.assertEqual(len(blocks([run("completed", 10), run("interrupted", 11)])), 1)
+        self.assertEqual(blocks([run("interrupted", 11, audit=None)]), [])
+        self.assertEqual(len(blocks([run("undo_partial", 10), run("completed", 11)])), 1)
+
+
 class CalendarTests(unittest.TestCase):
     def test_tw_ex_dividend_parsing_and_dates(self):
         ns = functions("sync/calendar_sync.py", {"normalize_date", "fetch_tw_ex_dividend_events"})

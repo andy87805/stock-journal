@@ -29,12 +29,24 @@ def fetch_benchmarks():
 ACTIVITY_FIELDS = {"currency", "market", "tradeDate", "payDate", "sellDate", "date", "status"}
 
 
-def unresolved_import(run):
-    """匯入可能只寫了一部分時，不產生快照。前置檢查（audit）之前就中斷的，一筆都沒寫入，不算。"""
-    status = (run or {}).get("status")
-    if status == "interrupted" and not run.get("audit"):
-        return False
-    return status in {"running", "interrupted", "undoing", "undo_partial"}
+def blocking_imports(runs):
+    """匯入可能只寫了一部分時，不產生快照。跟 web/import-freshness.mjs 的 blockingImports 同一套規則：
+    - 前置檢查（audit）之前就中斷的，一筆都沒寫入，不算。
+    - 中斷之後又成功匯入過同樣大小或更大的檔案，缺的資料已經補齊，不算。撤銷到一半的一律要處理。"""
+    runs = [r for r in runs if r]
+    done = [r for r in runs if r.get("status") == "completed"]
+
+    def blocks(run):
+        status = run.get("status")
+        if status in {"undoing", "undo_partial"}:
+            return True
+        if status not in {"running", "interrupted"} or (status == "interrupted" and not run.get("audit")):
+            return False
+        return not any(d.get("source") == run.get("source")
+                       and str(d.get("startedAt") or "") > str(run.get("startedAt") or "")
+                       and (d.get("sourceRows") or 0) >= (run.get("sourceRows") or 0) for d in done)
+
+    return [r for r in runs if blocks(r)]
 
 
 def schwab_cash(doc):
@@ -53,7 +65,7 @@ def main():
     count = 0
     for root in all_user_roots(db):
         # Do not save a known partially-imported or partially-undone portfolio.
-        if any(unresolved_import(d.to_dict()) for d in root.collection("importRuns").stream()):
+        if blocking_imports([d.to_dict() for d in root.collection("importRuns").stream()]):
             print("Snapshot skipped: unresolved import state (user details omitted)")
             continue
         payload = {name: [{**d.to_dict(), "id": d.id} for d in root.collection(name).stream()]
