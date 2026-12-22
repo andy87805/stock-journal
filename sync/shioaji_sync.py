@@ -191,7 +191,8 @@ def _build_realized_window(api, account, begin, end):
         sell_date = _date_str(getattr(pnl, "date", None))
         dseq = str(getattr(pnl, "dseq", "") or getattr(pnl, "seqno", "") or "").strip()
         if not symbol or not sell_date or not dseq:
-            print(f"  [warn] 跳過缺少 symbol/date/dseq 的紀錄: {pnl}")
+            # 儲存庫是公開的，執行日誌任何人都看得到，不印出內容
+            print("  [warn] 跳過一筆缺少代號、日期或委託書號的紀錄（內容不輸出）")
             continue
 
         entry_cost = 0.0
@@ -489,7 +490,7 @@ def main():
 
         no_entry = [r["symbol"] for r in realized if r["holdingDays"] is None]
         if no_entry:
-            print(f"[shioaji_sync] 這些平倉紀錄拿不到進場日，持有天數留空: {', '.join(no_entry)}")
+            print(f"[shioaji_sync] {len(no_entry)} 筆平倉紀錄拿不到進場日，持有天數留空")
 
         notes = [f"{len(incomplete)} 檔券商成本待補，未計入估值"] if incomplete else []
         if cash_error:

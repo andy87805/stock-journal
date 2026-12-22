@@ -437,6 +437,46 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.evaluate(() => document.activeElement.blur());
     await page.waitForTimeout(300);
     assert.equal(await page.getByLabel("USD 淨現金餘額").inputValue(), "");
+    // 市值用股數 × 現價，跟每日快照同口徑；沒有現價才退回同步值
+    assert.deepEqual(await page.evaluate(() => [{ shares: 100, lastPrice: 11, totalCost: 1000, marketValue: 1095 }, { shares: 100, lastPrice: 0, marketValue: 1095 }, {}]
+      .map((d) => normalizePosition("x", d).marketValue)), [1100, 1095, null]);
+    // 提醒只列自己持有的，BRK.B 要對得上 BRK/B
+    const mine = await page.evaluate(() => {
+      state.trades = [{ id: "b1", broker: "manual", market: "US", symbol: "BRK/B", currency: "USD", side: "buy", quantity: 1, price: 10, fee: 0, tax: 0, tradeDate: new Date("2026-01-05T00:00:00Z"), note: "", externalId: "b1" }];
+      const soon = new Date(Date.now() + 3 * 86400000);
+      state.events = [["BRK.B", "US"], ["9999", "TW"]].map(([symbol, market]) => ({ symbol: eventSymbol({ symbol, market }), market, type: "earnings", eventDate: soon }));
+      return upcomingEvents().map((e) => e.symbol);
+    });
+    assert.deepEqual(mine, ["BRK/B"]);
+    // 交易明細：背景重繪不清掉備註，「返回」真的回到清單，存失敗要說出來
+    await page.evaluate(() => { viewOptions.ledgerQuery = ""; location.hash = "#/ledger"; render(); });
+    const openRow = () => page.locator("#view .box-row", { hasText: "BRK/B" }).first().click();
+    await openRow();
+    await page.locator("#view textarea").fill("合成備註");
+    await page.evaluate(() => { document.activeElement.blur(); render(); });
+    assert.equal(await page.locator("#view textarea").inputValue(), "合成備註");
+    await page.getByRole("button", { name: "返回" }).click();
+    assert.equal(await page.locator("#ledgerSearch").count(), 1);
+    await openRow();
+    await page.evaluate(() => { window.keepUpdate = window.updateDoc; window.updateDoc = async () => { throw new Error("測試斷線"); }; });
+    await page.getByRole("button", { name: "儲存備註" }).click();
+    assert.match(await page.locator("#view").innerText(), /備註沒有存成功：測試斷線/);
+    await page.evaluate(() => { window.updateDoc = window.keepUpdate; });
+    await page.getByRole("button", { name: "儲存備註" }).click();
+    await page.locator("#ledgerSearch").waitFor();
+    // 注音選字中不重建輸入框，選完才搜尋
+    assert.deepEqual(await page.evaluate(() => {
+      const input = document.getElementById("ledgerSearch");
+      input.value = "ㄊㄞ"; input.dispatchEvent(new InputEvent("input", { isComposing: true, bubbles: true }));
+      const kept = input.isConnected && viewOptions.ledgerQuery === "";
+      input.value = "台"; input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      return [kept, viewOptions.ledgerQuery];
+    }), [true, "台"]);
+    // 沒有網路：寫入一直沒回應時不能卡在儲存中
+    await page.context().setOffline(true);
+    assert.equal(await page.evaluate(() => settleOrQueue(new Promise(() => {}))), "queued");
+    assert.match(await page.locator(".toasts").innerText(), /先存在這台裝置/);
+    await page.context().setOffline(false);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ cases: results.length, errors, results }));
   } finally { await browser.close(); }

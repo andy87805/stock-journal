@@ -62,7 +62,7 @@ def main():
     quotes = {d.id: d.to_dict() for d in db.collection("quotes").stream()}
     fx = db.collection("fx").document("USDTWD").get().to_dict()
     benchmarks = fetch_benchmarks()
-    count = 0
+    count = failed = 0
     for root in all_user_roots(db):
         # Do not save a known partially-imported or partially-undone portfolio.
         if blocking_imports([d.to_dict() for d in root.collection("importRuns").stream()]):
@@ -87,7 +87,9 @@ def main():
                                 input=json.dumps(payload, default=lambda v: v.isoformat()),
                                 capture_output=True, text=True, encoding="utf-8", timeout=60)
         if result.returncode:
-            raise RuntimeError("Snapshot valuation failed; private data omitted")
+            # 一個人的資料算不出來，不該讓其他人今天也沒有快照；全部跑完再回報失敗
+            failed += 1
+            continue
         snapshot = json.loads(result.stdout)
         day = datetime.fromisoformat(snapshot["capturedAt"].replace("Z", "+00:00")).astimezone(
             timezone(timedelta(hours=8))).date().isoformat()
@@ -95,6 +97,8 @@ def main():
         root.collection("assetSnapshots").document(day).set(snapshot)
         count += 1
     print(f"Snapshots saved for {count} users; values not logged")
+    if failed:
+        raise RuntimeError(f"Snapshot valuation failed for {failed} users; private data omitted")
 
 
 if __name__ == "__main__":

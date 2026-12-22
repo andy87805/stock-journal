@@ -119,3 +119,13 @@ test("每月已實現：換不成台幣的另外計數；千元寫法", () => {
   assert.deepEqual([r.total, r.skipped, r.count], [70, 1, 2]);
   assert.deepEqual([thousands(46559), thousands(-134200), thousands(20), thousands(0)], ["+46.6", "−134", "0.0", "0.0"]);
 });
+
+test("股票分割不算漲跌：單價減半、股數變兩倍，總變動只算其他檔", () => {
+  const days = buildDays({ now, snapshots: [snap("2026-12-18", [tw("A", 10, 100), tw("B", 1, 50)])], live: [tw("A", 20, 50.5), tw("B", 1, 51)] });
+  const last = days.at(-1);
+  assert.equal(last.items.get("TW:A").pct, null);
+  assert.equal(Math.round(last.changeTwd), 1);
+  // 真的跌一半、股數沒變，照樣算跌
+  const crash = buildDays({ now, snapshots: [snap("2026-12-18", [tw("A", 10, 1000)])], live: [tw("A", 10, 500)] });
+  assert.equal(crash.at(-1).items.get("TW:A").pct, -50);
+});

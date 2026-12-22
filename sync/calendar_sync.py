@@ -141,7 +141,8 @@ def fetch_us_earnings_events(us_symbols, api_key):
                 continue
             events.append(
                 {
-                    "symbol": item.get("symbol", symbol),
+                    # 用查詢時的代號：來源回的是 BRK.B，持股是 BRK/B，照抄會對不上
+                    "symbol": symbol,
                     "market": "US",
                     "type": "earnings",
                     "eventDate": event_date,
@@ -150,6 +151,24 @@ def fetch_us_earnings_events(us_symbols, api_key):
     if failed and len(failed) == len(us_symbols):
         raise RuntimeError("Finnhub 全部代號查詢失敗")
     return events, failed
+
+
+def moved_event_ids(existing, events, today):
+    """改期後留下的舊日期。文件 ID 含日期，改期會多出一份新的，舊的不刪就會提醒兩次。
+
+    只刪「這次抓到同一檔、同一類新日期」的未來事件；這次沒抓到的一律不動，
+    來源暫時少回資料時才不會誤刪。existing：[(文件 ID, 內容)]。
+    """
+    def key(e):
+        symbol = str(e.get("symbol") or "")
+        return (e.get("market"), symbol.replace(".", "/") if e.get("market") == "US" else symbol, e.get("type"))
+
+    fresh = {}
+    for e in events:
+        fresh.setdefault(key(e), set()).add((e["symbol"], e["eventDate"][:10]))
+    return [doc_id for doc_id, e in existing
+            if key(e) in fresh and str(e.get("eventDate") or "")[:10] > today
+            and (e.get("symbol"), str(e["eventDate"])[:10]) not in fresh[key(e)]]
 
 
 def main():
@@ -181,13 +200,17 @@ def main():
             events += us_events
             if us_failed:
                 errors.append(f"Finnhub {len(us_failed)} 檔財報日查詢失敗")
-                print(f"[calendar_sync] Finnhub 查詢失敗的代號（其餘照常寫入）: {', '.join(us_failed)}", file=sys.stderr)
+                print(f"[calendar_sync] Finnhub {len(us_failed)} 檔查詢失敗（其餘照常寫入）", file=sys.stderr)
         except Exception as e:
             errors.append("Finnhub 財報來源失敗")
-            print(f"[calendar_sync] Finnhub 財報日資料查詢失敗（略過，不中斷同步）: {e}", file=sys.stderr)
+            print(f"[calendar_sync] Finnhub 財報日資料查詢失敗（略過，不中斷同步）: {type(e).__name__}", file=sys.stderr)
 
         for event in events:
             upsert_calendar_event(db, event)
+        calendar = db.collection("calendarEvents")
+        existing = [(d.id, d.to_dict()) for d in calendar.stream()]
+        for doc_id in moved_event_ids(existing, events, datetime.now(timezone.utc).date().isoformat()):
+            calendar.document(doc_id).delete()
 
         if us_symbols and not finnhub_key:
             errors.append("未設定 FINNHUB_API_KEY")

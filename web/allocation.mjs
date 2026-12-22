@@ -107,6 +107,10 @@ export function targetDeviations(targets, groups, totalTwd) {
 
 // ---------- 單日價格變動 ----------
 
+// 股票分割、合併：單價變成幾分之一，股數同時變成幾倍，市值幾乎沒變。這不是漲跌。
+export const isSplit = (priceRatio, sharesRatio) =>
+  (sharesRatio >= 1.4 || sharesRatio <= 0.72) && Math.abs(priceRatio * sharesRatio - 1) < 0.12;
+
 // 以「前一份快照的每股價格」對比目前價格，只算兩邊都有的部位、用目前股數：
 // 不含今天新買／賣出的部分、配息與入出金，美股用同一個匯率換算（不含匯率變動）。
 // prev：assetSnapshots 文件；current：[{ symbol, market, currency, shares, marketValue }]
@@ -121,7 +125,7 @@ export function dailyPriceChange(prev, current, usdTwd) {
     a.value += h.marketValue; a.shares += h.shares;
     agg.set(keyOf(h), a);
   }
-  for (const [k, a] of agg) prevPrice.set(k, a.value / a.shares);
+  for (const [k, a] of agg) prevPrice.set(k, { price: a.value / a.shares, shares: a.shares });
   const toTwd = (v, c) => (c === "TWD" ? v : c === "USD" && valid(usdTwd) ? v * usdTwd : null);
   let change = 0, base = 0, covered = 0, skipped = 0;
   const nowAgg = new Map();
@@ -132,8 +136,8 @@ export function dailyPriceChange(prev, current, usdTwd) {
     nowAgg.set(keyOf(p), a);
   }
   for (const [k, a] of nowAgg) {
-    const before = prevPrice.get(k);
-    if (!valid(before)) { skipped++; continue; }
+    const old = prevPrice.get(k), before = old?.price;
+    if (!valid(before) || isSplit(a.value / a.shares / before, a.shares / old.shares)) { skipped++; continue; }
     const d = toTwd((a.value / a.shares - before) * a.shares, a.currency);
     const b = toTwd(before * a.shares, a.currency);
     if (d === null || b === null) { skipped++; continue; }

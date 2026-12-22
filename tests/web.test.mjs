@@ -852,3 +852,16 @@ test("snapshot engine applies the same confirmed spinoff", async () => {
   assert.ok(!snap.issues.some((i) => i.includes("VSNT 分拆")));
   assert.deepEqual(heldSymbols(data, now), ["US:CMCSA", "US:VSNT"]);
 });
+
+test("產業：對照表優先，再來是同步寫入的分類，美股 ETF 靠名稱認", async () => {
+  const { resolveSector } = await import("../web/sectors.mjs");
+  assert.equal(resolveSector("2330", "其他"), "半導體");
+  assert.equal(resolveSector("ZZZ", "Media", "Some ETF"), "Media");
+  assert.equal(resolveSector("ZZZ", undefined, "Test Semiconductor ETF"), "ETF");
+  assert.equal(resolveSector("ZZZ", undefined, "Test Msci Usaetf"), "ETF");
+  assert.equal(resolveSector("ZZZ", undefined, "Etfoo Inc"), "未分類");
+});
+
+test("個人備份包含分拆確認、嘉信持股檔與永豐現金", () => {
+  for (const name of ["corporateActions", "brokerPositions", "brokerCash"]) assert.ok(PERSONAL_COLLECTIONS.includes(name), name);
+});

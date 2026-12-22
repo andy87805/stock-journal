@@ -166,7 +166,8 @@ def upsert_dividend(root, dividend: dict):
 def upsert_calendar_event(db, event: dict):
     """除權息日與財報日是公開的市場行事曆，放最上層共用。"""
     date_only = event["eventDate"][:10]
-    doc_id = f"{event['symbol']}_{event['type']}_{date_only}"
+    # 文件 ID 不能有斜線（BRK/B 會被當成路徑而寫入失敗）
+    doc_id = f"{event['symbol'].replace('/', '-')}_{event['type']}_{date_only}"
     data = dict(event)
     db.collection("calendarEvents").document(doc_id).set(data, merge=True)
     return doc_id

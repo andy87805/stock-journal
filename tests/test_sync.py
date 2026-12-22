@@ -2,7 +2,7 @@
 import ast
 import pathlib
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -158,6 +158,38 @@ class SnapshotGateTests(unittest.TestCase):
         self.assertEqual(len(blocks([run("undo_partial", 10), run("completed", 11)])), 1)
 
 
+class SnapshotIsolationTests(unittest.TestCase):
+    def test_one_users_failure_does_not_stop_the_others(self):
+        import contextlib, io, json, pathlib as pl, subprocess
+        from unittest.mock import MagicMock, patch
+        saved = []
+
+        def root(uid):
+            r = MagicMock()
+            def collection(name):
+                c = MagicMock()
+                c.stream.return_value = [SimpleNamespace(id="1", to_dict=lambda: {"symbol": uid})] if name == "trades" else []
+                c.document.side_effect = lambda day: SimpleNamespace(get=lambda: SimpleNamespace(to_dict=lambda: None),
+                                                                     set=lambda value: saved.append((uid, day)))
+                return c
+            r.collection.side_effect = collection
+            return r
+
+        def run(cmd, input, **kw):
+            bad = json.loads(input)["trades"][0]["symbol"] == "bad"
+            return SimpleNamespace(returncode=int(bad), stdout=json.dumps({"capturedAt": "2026-12-22T07:00:00Z"}))
+        ns = functions("sync/snapshot_sync.py", {"main", "blocking_imports", "schwab_cash"})
+        ns.update(json=json, Path=pl.Path, __file__="sync/snapshot_sync.py", timezone=timezone, ACTIVITY_FIELDS=set(),
+                  fetch_benchmarks=lambda: {}, subprocess=SimpleNamespace(run=run))
+        store = SimpleNamespace(init_firestore=MagicMock(), all_user_roots=lambda db: [root("bad"), root("good")])
+        store.init_firestore.return_value.collection.return_value.stream.return_value = []
+        store.init_firestore.return_value.collection.return_value.document.return_value.get.return_value.to_dict.return_value = None
+        with patch.dict("sys.modules", firestore_client=store), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                ns["main"]()
+        self.assertEqual(saved, [("good", "2026-12-22")])
+
+
 class CalendarTests(unittest.TestCase):
     def test_tw_ex_dividend_parsing_and_dates(self):
         ns = functions("sync/calendar_sync.py", {"normalize_date", "fetch_tw_ex_dividend_events"})
@@ -171,6 +203,43 @@ class CalendarTests(unittest.TestCase):
         rows[:] = [{"公司代號": "2330", "股利年度": "114"}]
         with self.assertRaises(RuntimeError):
             ns["fetch_tw_ex_dividend_events"]({"2330"})
+
+    def test_moved_event_removes_only_the_old_future_date(self):
+        moved = functions("sync/calendar_sync.py", {"moved_event_ids"})["moved_event_ids"]
+        ev = lambda s, d, m="US", t="earnings": {"symbol": s, "market": m, "type": t, "eventDate": d}
+        existing = [("old", ev("AAPL", "2026-02-10")), ("same", ev("AAPL", "2026-02-12")), ("past", ev("AAPL", "2025-11-01")),
+                    ("other", ev("TSLA", "2026-02-10")), ("dot", ev("BRK.B", "2026-02-12")), ("tw", ev("2330", "2026-02-10", "TW", "exDividend"))]
+        fetched = [ev("AAPL", "2026-02-12"), ev("BRK/B", "2026-02-12")]
+        self.assertEqual(moved(existing, fetched, "2026-01-20"), ["old", "dot"])
+        self.assertEqual(moved(existing, [], "2026-01-20"), [])
+
+    def test_earnings_keep_our_symbol_and_safe_document_id(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "sync"))
+        import requests
+        ns = functions("sync/calendar_sync.py", {"normalize_date", "fetch_us_earnings_events"})
+        ns.update(FINNHUB_EARNINGS_URL="x", timezone=timezone)
+        reply = {"earningsCalendar": [{"date": "2026-02-12", "symbol": "BRK.B"}]}
+        ns["requests"] = SimpleNamespace(RequestException=requests.RequestException,
+            get=lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: reply))
+        events, failed = ns["fetch_us_earnings_events"]({"BRK/B"}, "k")
+        self.assertEqual((events[0]["symbol"], failed), ("BRK/B", []))
+        upsert = functions("sync/firestore_client.py", {"upsert_calendar_event"})["upsert_calendar_event"]
+        chain = SimpleNamespace(set=lambda *a, **k: None)
+        chain.collection = chain.document = lambda *a: chain
+        self.assertNotIn("/", upsert(chain, events[0]))
+        symbols = functions("sync/quotes_sync.py", {"yahoo_symbol", "finnhub_symbol"})
+        symbols["YAHOO_ALIASES"] = {"BRKB": "BRK-B"}
+        self.assertEqual([symbols["finnhub_symbol"](s) for s in ("BRK/B", "BRKB", "AAPL")], ["BRK.B", "BRK.B", "AAPL"])
+
+    def test_reminders_match_other_spellings_of_held_symbols(self):
+        from unittest.mock import patch
+        store = functions("sync/firestore_client.py", {"canonical_symbol"})
+        store["SYMBOL_ALIASES"] = {"US:BRKB": "BRK/B"}
+        key = functions("sync/send_reminders.py", {"event_key"})["event_key"]
+        with patch.dict("sys.modules", firestore_client=SimpleNamespace(canonical_symbol=store["canonical_symbol"])):
+            self.assertEqual({key({"market": "US", "symbol": s}) for s in ("BRKB", "BRK/B", "BRK.B")}, {("US", "BRK/B")})
+            self.assertEqual(key({"symbol": "2330"}), ("TW", "2330"))
 
     def test_held_symbols_falls_back_when_engine_fails(self):
         import sys

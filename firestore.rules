@@ -50,7 +50,7 @@ service cloud.firestore {
     // 省 API 額度，也不用為了兩個人重複抓同一檔的價格與名稱。
     // 寫入基本上都由同步腳本走 Admin SDK 完成（繞過這裡的規則）。
     match /quotes/{quoteId} {
-      // 現價要留給前端寫：債券 CUSIP、下市股這種抓不到報價的要能手動補
+      // 手動補的現價寫在 users/{uid}/quotes，不寫這裡，所以共用的這份只開放讀取
       allow read: if isAllowed();
     }
 

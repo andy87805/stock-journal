@@ -55,10 +55,15 @@ def fetch_yahoo(symbol: str):
     return float(price) if price else None
 
 
+def finnhub_symbol(symbol: str) -> str:
+    """Finnhub 的 B 股寫法是 BRK.B，跟 Yahoo 的 BRK-B 不同。"""
+    return yahoo_symbol(symbol).replace("-", ".")
+
+
 def fetch_finnhub(symbol: str, api_key: str):
     resp = requests.get(
         FINNHUB_URL,
-        params={"symbol": yahoo_symbol(symbol), "token": api_key},
+        params={"symbol": finnhub_symbol(symbol), "token": api_key},
         timeout=20,
     )
     resp.raise_for_status()
@@ -150,7 +155,8 @@ def main():
         print(f"[quotes_sync] 寫入 {ok} 檔現價")
         if failed:
             # 抓不到就讓前端顯示「未估值」，不要拿舊價充數
-            print(f"[quotes_sync] 抓不到現價（維持未估值）: {', '.join(failed)}")
+            # 日誌是公開的，只印檔數；哪幾檔在 App 的「更多」看得到
+            print(f"[quotes_sync] {len(failed)} 檔抓不到現價（維持未估值）")
         set_sync_meta_all(db, BROKER, True,
                           f"{len(failed)} 檔報價未更新，請檢查報價時間" if failed else None,
                           status="partial" if failed else "success")

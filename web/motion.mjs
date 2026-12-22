@@ -1,6 +1,6 @@
 // 新版手機畫面的純計算：每天的持股市值與漲跌、色塊排版、走勢曲線。不碰畫面，方便測試。
 import { canonicalSymbol } from "./symbol-aliases.mjs";
-import { dailyPriceChange } from "./allocation.mjs";
+import { dailyPriceChange, isSplit } from "./allocation.mjs";
 
 const valid = (v) => typeof v === "number" && Number.isFinite(v);
 export const holdingKey = (market, symbol) => `${market}:${canonicalSymbol(market, symbol)}`;
@@ -78,11 +78,11 @@ function compare(day, prev) {
   day.moved = false;
   const usable = [];
   for (const g of day.items.values()) {
-    const before = prev.items.get(g.key)?.price;
+    const old = prev.items.get(g.key), before = old?.price;
     if (!valid(before) || !valid(g.price) || before <= 0) continue;
     const ratio = g.price / before;
     if (Math.abs(ratio - 1) > 1e-6) day.moved = true;
-    if (!plausible(ratio)) continue;
+    if (!plausible(ratio) || isSplit(ratio, g.shares / old.shares)) continue;
     g.pct = (ratio - 1) * 100;
     usable.push(g);
   }

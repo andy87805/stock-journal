@@ -11,8 +11,10 @@ const round = (v, digits = 2) => (v === null ? null : Math.round(v * 10 ** digit
 const pct = (part, whole) => (part === null || !whole ? null : round((part / whole) * 100));
 
 // names.sectors：symbolNames() 一併帶回的自動產業分類（key 同名稱）。
-export const sectorOf = (symbol, market = "TW", names = {}) =>
-  resolveSector(symbol, symbolVariants(market, symbol).map((v) => names.sectors?.[symbolKey(market, v)]).find(Boolean));
+export const sectorOf = (symbol, market = "TW", names = {}) => {
+  const keys = symbolVariants(market, symbol).map((v) => symbolKey(market, v));
+  return resolveSector(symbol, keys.map((k) => names.sectors?.[k]).find(Boolean), keys.map((k) => names[k]).find(Boolean));
+};
 export const symbolKey = (market, symbol) => `${market}:${String(symbol ?? "").replace(/\//g, "-")}`;
 
 // 與 sync/value_snapshot.mjs 相同的換算規則：只有 TWD 與有匯率的 USD 能換算，其他一律 null。

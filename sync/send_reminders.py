@@ -66,8 +66,16 @@ def held_symbols(root):
         for doc in root.collection(coll).stream():
             data = doc.to_dict()
             if data.get("symbol"):
-                symbols.add((data.get("market", "TW"), str(data["symbol"])))
+                symbols.add(event_key(data))
     return symbols
+
+
+def event_key(data):
+    """(市場, 統一代號)。交易紀錄可能是 BRKB、行事曆可能是 BRK/B 或 BRK.B，換成同一種寫法才比得到。"""
+    from firestore_client import canonical_symbol
+
+    market, symbol = data.get("market", "TW"), str(data.get("symbol") or "")
+    return market, canonical_symbol(market, symbol.replace(".", "/") if market == "US" else symbol)
 
 
 def event_sort_key(event):
@@ -214,7 +222,7 @@ def main():
     mine = held_symbols(root)
     events = [
         e for e in fetch_upcoming_events(db, args.days)
-        if (e.get("market", "TW"), str(e.get("symbol"))) in mine
+        if event_key(e) in mine
     ]
     has_schwab = any(True for _ in root.collection("trades").where("broker", "==", "schwab").limit(1).stream())
     runs = [d.to_dict() for d in root.collection("importRuns").where("source", "==", "schwab-json").stream()]

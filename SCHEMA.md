@@ -75,7 +75,7 @@ collection 名稱與欄位皆固定如下，改動前先更新本檔案。
 | avgPrice | number | 每股平均成本（`price`） |
 | lastPrice | number | 每股現價（`last_price`） |
 | totalCost | number | 總成本 = `list_position_detail[].price` 之和（每筆是該批的**總額**不是單價） |
-| marketValue | number | 市值 = `totalCost + unrealizedPnl` |
+| marketValue | number | `totalCost + unrealizedPnl`，已扣預估賣出費用與稅。App 與快照顯示的市值不用它，一律用 `shares × lastPrice` |
 | unrealizedPnl | number | 未實現損益（`pnl`，已含配息） |
 | exDividends | number | 累計配息金額 = `list_position_detail[].ex_dividends` 之和 |
 | earliestEntryDate | string | 最早一批的買進日 `YYYY-MM-DD` = `min(list_position_detail[].date)` |

@@ -237,7 +237,7 @@ const sumTwd = (byCurrency) => {
 };
 
 const sectorOf = (symbol, market = "TW") => resolveSector(symbol,
-  symbolVariants(market, symbol).map((v) => state.symbols[symbolKey(market, v)]?.sector).find(Boolean));
+  symbolVariants(market, symbol).map((v) => state.symbols[symbolKey(market, v)]?.sector).find(Boolean), symbolName(symbol, market));
 
 const positionKey = (t) => `${t.market}:${t.symbol}`;
 
@@ -625,6 +625,14 @@ function normalizeTrade(id, d) {
   };
 }
 
+// 市值一律是「股數 × 現價」，跟每日快照、券商庫存頁相同。同步寫入的 marketValue 是「成本＋損益」，
+// 已先扣掉預估賣出的手續費與稅；拿它跟快照比，每天都會憑空少掉一點，看起來像下跌。
+function brokerMarketValue(d) {
+  const shares = Number(d.shares), price = Number(d.lastPrice);
+  if (d.shares != null && shares >= 0 && price > 0) return shares * price;
+  return d.marketValue == null ? null : Number(d.marketValue);
+}
+
 function normalizePosition(id, d) {
   return {
     id,
@@ -636,7 +644,7 @@ function normalizePosition(id, d) {
     shares: d.shares == null || !Number.isFinite(Number(d.shares)) || Number(d.shares) < 0 ? null : Number(d.shares),
     lastPrice: Number(d.lastPrice) || 0,
     totalCost: d.totalCost == null ? null : Number(d.totalCost),
-    marketValue: d.marketValue == null ? null : Number(d.marketValue),
+    marketValue: brokerMarketValue(d),
     unrealizedPnl: d.unrealizedPnl == null ? null : Number(d.unrealizedPnl),
     exDividends: Number(d.exDividends) || 0,
     earliestEntryDate: parseDate(d.earliestEntryDate),
@@ -745,6 +753,8 @@ function unsubscribeAll() {
   }
   unsubs = [];
   ledgerImportPanel = null;
+  tradeDetail = null;
+  loadFailedShown = false;
   Object.assign(state, {
     cashflowsLoaded: false, snapshotsLoaded: false,
     optionMarks: {}, optionMarksError: "", baselines: [], baselinesError: "",
@@ -753,6 +763,15 @@ function unsubscribeAll() {
     symbols: {}, personalSymbols: {}, personalQuotes: {}, settings: {}, events: [], quotes: {}, fx: {}, syncMeta: [],
     allowlist: [], trash: [], trashError: "", importRuns: [], importRunsError: "", snapshots: [], snapshotsError: "", cashflows: [], cashflowsError: "", ready: false,
   });
+}
+
+// 主要資料讀不到時要說出來，不然畫面會停在舊資料或空白，看起來像沒有持股
+let loadFailedShown = false;
+function loadFailed() {
+  // 登出的瞬間監聽也會被拒絕，那是正常的
+  if (!auth.currentUser || !session.uid || loadFailedShown) return;
+  loadFailedShown = true;
+  toast("部分資料讀取失敗", "畫面可能不是最新的，請完全關閉 App 再打開。", "danger");
 }
 
 function subscribe() {
@@ -803,51 +822,51 @@ function subscribe() {
     unsubs.push(onSnapshot(myCol(collectionName), (snap) => {
       state[field] = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
       scheduleRender();
-    }));
+    }, loadFailed));
   }
   unsubs.push(onSnapshot(myCol("positions"), (snap) => {
     state.positions = snap.docs.map((d) => normalizePosition(d.id, d.data()));
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myCol("realized"), (snap) => {
     state.realized = snap.docs.map((d) => normalizeRealized(d.id, d.data()));
     state.realized.sort((a, b) => b.sellDate - a.sellDate);
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myCol("lots"), (snap) => {
     state.lots = snap.docs.map((d) => normalizeLot(d.id, d.data()));
     state.lots.sort((a, b) => b.tradeDate - a.tradeDate);
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myDoc("settings", "import"), (snap) => {
     state.settings = snap.exists() ? snap.data() : {};
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(sharedCol("symbols"), (snap) => {
     const map = {};
     for (const d of snap.docs) {
       const v = d.data();
-      map[d.id] = { symbol: v.symbol, market: v.market, name: v.name || "" };
+      map[d.id] = { symbol: v.symbol, market: v.market, name: v.name || "", sector: v.sector || "" };
     }
     state.symbols = map;
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myCol("options"), (snap) => {
     state.options = snap.docs.map((d) => normalizeOption(d.id, d.data()));
     state.options.sort((a, b) => (b.openDate || "").localeCompare(a.openDate || ""));
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myCol("trades"), (snap) => {
     state.trades = snap.docs.map((d) => normalizeTrade(d.id, d.data()));
     state.trades.sort((a, b) => b.tradeDate - a.tradeDate);
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(myCol("dividends"), (snap) => {
     state.dividends = snap.docs.map((d) => {
@@ -865,14 +884,14 @@ function subscribe() {
     });
     state.dividends.sort((a, b) => b.payDate - a.payDate);
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(sharedCol("calendarEvents"), (snap) => {
     state.events = snap.docs.map((d) => {
       const v = d.data();
       return {
         id: d.id,
-        symbol: String(v.symbol ?? ""),
+        symbol: eventSymbol(v),
         market: v.market || "TW",
         type: v.type || "exDividend",
         eventDate: parseDate(v.eventDate) || new Date(0),
@@ -881,7 +900,7 @@ function subscribe() {
     });
     state.events.sort((a, b) => a.eventDate - b.eventDate);
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(sharedCol("quotes"), (snap) => {
     const q = {};
@@ -891,21 +910,21 @@ function subscribe() {
     }
     state.quotes = q;
     scheduleRender();
-  }));
+  }, loadFailed));
 
   unsubs.push(onSnapshot(sharedCol("fx"), (snap) => {
     const fx = {};
     for (const d of snap.docs) fx[d.id] = normalizeFx(d.id, d.data());
     state.fx = fx;
     scheduleRender();
-  }));
+  }, loadFailed));
 
   // 開通名單只有擁有者讀得到，其他人訂閱會被規則拒絕，所以不要無條件掛上去
   if (session.owner) {
     unsubs.push(onSnapshot(sharedCol("allowlist"), (snap) => {
       state.allowlist = snap.docs.map((d) => ({ email: d.id, ...d.data() }));
       scheduleRender();
-    }));
+    }, loadFailed));
   }
 
   unsubs.push(onSnapshot(myCol("syncMeta"), (snap) => {
@@ -915,32 +934,55 @@ function subscribe() {
       lastSuccess: d.data().lastSuccess !== false,
       lastStatus: d.data().lastStatus || (d.data().lastSuccess === false ? "failed" : "success"),
       lastError: d.data().lastError || "",
-    }));
+    }, loadFailed));
     renderSyncBadge();
     scheduleRender();
-  }));
+  }, loadFailed));
+}
+
+// 財報來源把 B 股寫成 BRK.B，交易紀錄是 BRK/B，要換成同一種寫法才對得上持股
+const eventSymbol = (v) => canonicalSymbol(v.market || "TW", v.market === "US" ? String(v.symbol ?? "").replace(".", "/") : String(v.symbol ?? ""));
+
+// 行事曆是所有使用者共用的一份，只列自己目前持有的，不然會看到別人持股的提醒
+function upcomingEvents() {
+  const held = new Set(allPositions().filter((p) => p.shares === null || p.shares > 0).map((p) => holdingKey(p.market, p.symbol)));
+  return state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS && held.has(holdingKey(e.market, e.symbol)));
+}
+
+// 沒有網路時 Firestore 會先存在手機、連線後自動上傳，但寫入的 Promise 要等上傳完才結束。
+// 不能讓畫面一直停在「儲存中」：等一下還沒好就當作已排隊，並說清楚不用再記一次。
+async function settleOrQueue(write) {
+  let timer;
+  const late = new Promise((done) => { timer = setTimeout(() => done("queued"), navigator.onLine === false ? 300 : 8000); });
+  const result = await Promise.race([write.then(() => "saved"), late]);
+  clearTimeout(timer);
+  if (result === "queued") {
+    write.catch((err) => toast("剛才的資料沒有上傳成功", err.message, "danger"));
+    toast("先存在這台裝置", "現在連不上網路，連上後會自動上傳，不用再記一次。", "info");
+  }
+  return result;
 }
 
 async function saveQuote(market, symbol, price) {
-  await setDoc(
+  await settleOrQueue(setDoc(
     myDoc("quotes", symbolKey(market, symbol)),
     { symbol, market, price, source: "manual", updatedAt: new Date().toISOString() },
     { merge: true }
-  );
+  ));
 }
 
 async function saveTradeNote(id, note) {
-  await updateDoc(myDoc("trades", id), { note });
+  await settleOrQueue(updateDoc(myDoc("trades", id), { note }));
 }
 
 async function addManualTrade(data) {
   const id = `manual_${Date.now()}`;
-  await setDoc(myDoc("trades", id), {
+  await settleOrQueue(setDoc(myDoc("trades", id), {
     ...data,
     broker: "manual",
     externalId: id,
     syncedAt: new Date().toISOString(),
-  });
+  }));
 }
 
 async function deleteTrade(id) {
@@ -2141,13 +2183,15 @@ function viewDashboard() {
     return pnlClass(twd === null ? byCurrency[dominantCurrency(byCurrency)] || 0 : twd);
   };
 
-  // 換算後的市值只能跟同樣換算過的成本比，不然報酬率會拿台幣市值除以混幣別成本。
-  const valueTwd = converted ? sumTwd(value) : null;
+  // 換算後的損益只能跟同樣換算過的成本比，不然報酬率會拿台幣損益除以混幣別成本。
+  // 用未實現損益而不是「市值 − 成本」：永豐的損益已扣預估費用與稅、並含配息，要和下面那一格一致。
+  const unrealTwd = converted ? sumTwd(unreal) : null;
   const valuedCostTwd = converted ? sumTwd(valuedCost) : null;
   const mainCurrency = dominantCurrency(value);
-  const returnValue = valueTwd === null ? value[mainCurrency] || 0 : valueTwd;
-  const returnCost = valuedCostTwd === null ? valuedCost[mainCurrency] || 0 : valuedCostTwd;
-  const returnPct = returnCost ? ((returnValue - returnCost) / returnCost) * 100 : null;
+  const inTwd = unrealTwd !== null && valuedCostTwd !== null;
+  const returnPnl = inTwd ? unrealTwd : unreal[mainCurrency] || 0;
+  const returnCost = inTwd ? valuedCostTwd : valuedCost[mainCurrency] || 0;
+  const returnPct = returnCost ? (returnPnl / returnCost) * 100 : null;
   const valueSub = [
     `${positions.length - missingQuotes} 檔已估值`,
     returnPct === null ? null : `報酬率 ${returnPct > 0 ? "+" : ""}${fmtNum(returnPct, 1)}%`,
@@ -2228,8 +2272,7 @@ function viewDashboard() {
   }
 
   // 提醒不受市場鏡片影響（提醒頁本身也沒有市場篩選），這裡跟著保持完整清單
-  const now = Date.now();
-  const upcoming = state.events.filter((e) => e.eventDate.getTime() >= now - DAY_MS).slice(0, 5);
+  const upcoming = upcomingEvents().slice(0, 5);
   frag.appendChild(
     box(
       "近期提醒",
@@ -2345,12 +2388,12 @@ const previews = {
     return [["TWD", "台幣"], ["USD", "美元"]].map(([c, a]) => ({ a, b: cash[c].ok ? fmtMoney(cash[c].amount, c, c === "USD" ? 2 : 0) : "待確認" }));
   },
   reminders() {
-    const next = state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS).slice(0, 4);
+    const next = upcomingEvents().slice(0, 4);
     return next.length ? next.map((e) => ({ a: symbolName(e.symbol, e.market) || e.symbol, b: `${e.type === "earnings" ? "財報" : "除權息"} ${fmtDate(e.eventDate).slice(5).replace("-", "/")}` })) : [{ a: "近期沒有除權息或財報", b: "" }];
   },
 };
 function moreGroups() {
-  const upcoming = () => state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS).length;
+  const upcoming = () => upcomingEvents().length;
   const openOptions = () => state.options.filter((o) => o.status === "open" && !o.staleOpen).length;
   return [
     ["資產", [{ title: "曝險", href: "#/exposure", preview: previews.exposure, value: () => { const top = previews.exposure()[0]; return top.n ? `${top.a}最多` : ""; } },
@@ -2640,7 +2683,8 @@ function spinoffConfirmBox() {
   const before = state.trades.filter((t) => t.market === def.market && t.symbol === def.parent && t.tradeDate < effective);
   const pos = before.length ? computeBook(before, [], { quarantineSpinoff: false }).positions[0] : null;
   const saved = state.corporateActions.find((a) => a.id === def.id);
-  if (!pos && !saved) return null;
+  // 只存了比例、還沒確認，而分拆前的交易已經不在：沒有東西可核對
+  if (!pos && !saved?.confirmed) return null;
   const uid = session.uid;
   const body = el("div", { class: "box-body" });
   const status = el("p", { class: "row-sub", role: "status" });
@@ -2714,6 +2758,8 @@ function spinoffConfirmBox() {
 }
 
 function viewLedger() {
+  if (tradeDetail && state.trades.some((t) => t.id === tradeDetail.id)) return tradeDetail.node;
+  tradeDetail = null;
   const all = allTransactions().filter(inMarket);
   const years = [...new Set(all.filter(t => t.date).map((t) => t.date.getFullYear()))].sort((a, b) => b - a);
   if (viewOptions.ledgerYear !== "all" && !years.includes(viewOptions.ledgerYear)) {
@@ -2771,11 +2817,8 @@ function viewLedger() {
     ),
   ]);
 
-  const searchInput = el("input", {
-    type: "search",
-    placeholder: "搜尋代號或名稱，例如 2330、台積電、TSLA",
-    value: viewOptions.ledgerQuery,
-    oninput: (ev) => {
+  const applySearch = (ev) => {
+      if (viewOptions.ledgerQuery === ev.target.value) return;
       viewOptions.ledgerQuery = ev.target.value;
       viewOptions.ledgerPage = 1;
       render();
@@ -2785,7 +2828,14 @@ function viewLedger() {
         next.focus();
         next.setSelectionRange(next.value.length, next.value.length);
       }
-    },
+  };
+  const searchInput = el("input", {
+    type: "search",
+    placeholder: "搜尋代號或名稱，例如 2330、台積電、TSLA",
+    value: viewOptions.ledgerQuery,
+    // 注音、拼音選字中不能重繪：輸入框一換掉，拼到一半的字就斷了，中文名稱會打不出來
+    oninput: (ev) => { if (!ev.isComposing) applySearch(ev); },
+    oncompositionend: applySearch,
     id: "ledgerSearch",
   });
 
@@ -3521,8 +3571,15 @@ function buildTradeForm() {
   return form;
 }
 
+// 明細開著時留住同一個節點：背景同步觸發重繪也不會跳回清單、清掉打到一半的備註
+let tradeDetail = null; // { id, node }
+function closeTradeDetail() {
+  tradeDetail = null;
+  render();
+}
+
 function openTradeDetail(t) {
-  const view = document.getElementById("view");
+  const status = el("p", { class: "form-error", role: "alert" });
   const noteInput = el("textarea", { rows: "3", text: t.note, placeholder: "進出場理由、心得" });
 
   const saveBtn = el("button", {
@@ -3530,29 +3587,41 @@ function openTradeDetail(t) {
     text: "儲存備註",
     onclick: async () => {
       saveBtn.disabled = true;
-      await saveTradeNote(t.id, noteInput.value.trim());
-      saveBtn.disabled = false;
-      location.hash = "#/ledger";
+      status.textContent = "";
+      try {
+        await saveTradeNote(t.id, noteInput.value.trim());
+        closeTradeDetail();
+      } catch (err) {
+        status.textContent = "備註沒有存成功：" + err.message;
+        saveBtn.disabled = false;
+      }
     },
   });
 
-  const actions = [saveBtn, el("a", { class: "btn", href: "#/ledger", text: "返回" })];
+  const actions = [saveBtn, el("button", { type: "button", class: "btn", text: "返回", onclick: closeTradeDetail })];
 
   if (t.broker === "manual") {
     actions.push(
       el("button", {
         class: "btn btn-danger",
         text: "刪除",
-        onclick: async () => {
-          if (!confirm("刪除這筆手動紀錄？")) return;
-          await deleteTrade(t.id);
-          location.hash = "#/ledger";
+        onclick: async (ev) => {
+          if (!confirm("刪除這筆手動紀錄？會移到垃圾桶，之後可以還原。")) return;
+          const button = ev.currentTarget;
+          button.disabled = true;
+          try {
+            await deleteTrade(t.id);
+            closeTradeDetail();
+          } catch (err) {
+            status.textContent = "沒有刪除成功：" + err.message;
+            button.disabled = false;
+          }
         },
       })
     );
   }
 
-  view.replaceChildren(
+  tradeDetail = { id: t.id, node:
     box("交易明細", [
       el("div", { class: "box-body" }, [
         el("div", { class: "stat-grid" }, [
@@ -3565,10 +3634,13 @@ function openTradeDetail(t) {
         t.broker !== "manual"
           ? el("div", { class: "row-sub", text: "同步來的紀錄只能編輯備註，其他欄位由券商資料為準。" })
           : null,
+        status,
         el("div", { style: "display:flex;gap:8px;margin-top:12px" }, actions),
       ]),
-    ])
-  );
+    ]),
+  };
+  render();
+  window.scrollTo(0, 0);
 }
 
 function realizedRow(l) {
@@ -4057,9 +4129,9 @@ function viewDividends() {
 
 function viewReminders() {
   const now = Date.now();
-  const upcoming = state.events.filter((e) => e.eventDate.getTime() >= now - DAY_MS);
+  const upcoming = upcomingEvents();
   if (!upcoming.length)
-    return box("提醒", blankslate("近期沒有除權息或財報日", "由 calendar_sync.py 每日更新"));
+    return box("提醒", blankslate("近期沒有除權息或財報日", "只列出你目前持有的股票，每個交易日更新"));
 
   const groups = { week: [], month: [], later: [] };
   for (const e of upcoming) {
@@ -4733,8 +4805,9 @@ function viewPerformance() {
   frag.appendChild(el("h1", { class: "reconcile-title", text: "現金流調整後績效" }));
   frag.appendChild(el("p", { class: "muted", text: "以完整總資產快照及外部入出金，計算連結 Modified Dietz 近似報酬；日期型入出金採日末權重，非精確 TWR。快照並非統一收盤，區間越長或大額入出金越多，誤差可能越大。最大回撤只代表已保存觀測點，不含盤中低點。" }));
   const form = el("form", { class: "box box-body" });
-  const start = formField(form, "起日（需有完整快照）", { type: "date", required: "", value: state.snapshots[0]?.date || "" });
-  const end = formField(form, "迄日（需有完整快照）", { type: "date", required: "", value: state.snapshots.at(-1)?.date || "" });
+  const whole = state.snapshots.filter((s) => s.complete && Number.isFinite(s.totalAssetsTwd));
+  const start = formField(form, "起日（需有完整快照）", { type: "date", required: "", value: whole[0]?.date || "" });
+  const end = formField(form, "迄日（需有完整快照）", { type: "date", required: "", value: whole.at(-1)?.date || "" });
   const benchmark = el("select", { "aria-label": "比較基準" }, [["SPY", "SPY · 美股"], ["0050", "0050 · 台股"]].map(([value, text]) => el("option", { value, text })));
   form.appendChild(benchmark);
   const confirmed = formField(form, "我確認入出金已完整登錄，起迄日快照均已包含當日入出金（無入出金也需確認）", { type: "checkbox", required: "" });
@@ -5132,7 +5205,7 @@ function initAuth() {
   });
 }
 
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => { tradeDetail = null; render(); });
 
 initTheme();
 initAuth();
