@@ -214,13 +214,10 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(moved(existing, [], "2026-01-20"), [])
 
     def test_earnings_keep_our_symbol_and_safe_document_id(self):
-        import sys
-        sys.path.insert(0, str(ROOT / "sync"))
-        import requests
         ns = functions("sync/calendar_sync.py", {"normalize_date", "fetch_us_earnings_events"})
         ns.update(FINNHUB_EARNINGS_URL="x", timezone=timezone)
         reply = {"earningsCalendar": [{"date": "2026-02-12", "symbol": "BRK.B"}]}
-        ns["requests"] = SimpleNamespace(RequestException=requests.RequestException,
+        ns["requests"] = SimpleNamespace(RequestException=OSError,
             get=lambda *a, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: reply))
         events, failed = ns["fetch_us_earnings_events"]({"BRK/B"}, "k")
         self.assertEqual((events[0]["symbol"], failed), ("BRK/B", []))
