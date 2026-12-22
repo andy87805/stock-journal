@@ -38,10 +38,12 @@ import { pnlView } from "./pnl-view.mjs";
 import { isEtf, resolveSector } from "./sectors.mjs";
 import { canonicalSymbol, symbolVariants } from "./symbol-aliases.mjs";
 import { guessMarket, checkManualTrade } from "./trade-form.mjs";
-import { schwabImportFreshness, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
+import { schwabImportFreshness, blockingImports, SCHWAB_IMPORT_STALE_DAYS } from "./import-freshness.mjs";
 import { SPINOFFS, confirmedSpinoffs, validateSpinoffConfirmation, spinoffAllocation, basisPctFromBroker } from "./corporate-actions.mjs";
 import { parseSchwabPositions, compareSchwabPositions } from "./schwab-positions.mjs";
 import { leveragedExposure, validateTargets, targetDeviations, dailyPriceChange, TARGET_GROUPS, TARGET_LABELS } from "./allocation.mjs";
+import { holdingKey } from "./motion.mjs";
+import { createMotion } from "./motion-ui.mjs";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -2237,6 +2239,8 @@ function viewDashboard() {
   );
 
   frag.appendChild(el("p", { class: "ov-switch" }, [
+    phoneWidth() ? el("button", { type: "button", class: "btn-link", text: "改用新版畫面（日誌、色塊、動效）",
+      onclick: () => { setAppLayout("new"); render(); } }) : null,
     el("button", { type: "button", class: "btn-link",
       text: overviewLayout() === "classic" ? "改用新版總覽" : "換回原版總覽（六張卡片）",
       onclick: () => { setOverviewLayout(overviewLayout() === "classic" ? "new" : "classic"); render(); } }),
@@ -2244,6 +2248,87 @@ function viewDashboard() {
 
   return frag;
 }
+
+/* ---------- 手機新版畫面 ---------- */
+
+// 新舊兩套版面並存，偏好存在這台裝置上；新版只給手機寬度，電腦維持原本版面
+const APP_LAYOUT_KEY = "sj-layout";
+let appLayoutMemory = null;
+const phoneQuery = window.matchMedia?.("(max-width: 700px)");
+const phoneWidth = () => !!phoneQuery?.matches;
+function appLayout() {
+  let stored = appLayoutMemory;
+  try { stored = localStorage.getItem(APP_LAYOUT_KEY) ?? stored; } catch { /* 用記憶體的值 */ }
+  return stored === "classic" ? "classic" : "new";
+}
+function setAppLayout(v) {
+  appLayoutMemory = v;
+  try { localStorage.setItem(APP_LAYOUT_KEY, v); } catch { /* 只影響這次 */ }
+}
+const motionOn = () => phoneWidth() && appLayout() === "new";
+phoneQuery?.addEventListener?.("change", () => render());
+
+// 需要使用者處理的事。舊版散在各頁頂端的黃色提示，新版集中在「更多」與日誌右上角。
+function todoItems() {
+  const out = [];
+  const age = syncAgeDays();
+  if (age !== null && age > SYNC_STALE_DAYS) out.push({ id: "sync", title: `已經 ${Math.floor(age)} 天沒有同步`,
+    text: "持股和現價可能是舊的。到 GitHub 的 Actions 確認「Sync Trading Data」有沒有被停用或失敗。" });
+  if (blockingImports(state.importRuns).length) out.push({ id: "import", title: "每日紀錄暫停中",
+    text: "有一次匯入沒有完成，處理好之前不會存每天的市值。可以重新匯入同一個檔案，或撤銷那次匯入。", href: "#/trash", action: "處理" });
+  if (state.trades.some((t) => t.broker === "schwab")) {
+    const fresh = schwabImportFreshness({ runs: state.importRuns, trades: state.trades });
+    if (fresh.stale) out.push({ id: "schwab", title: "匯入嘉信", text: `上次匯入是 ${fresh.ageDays ?? "?"} 天前，美股交易和股利可能有缺。`, href: "#/ledger", action: "匯入" });
+  }
+  if (state.cashBalance) {
+    const cash = cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, schwabCash: schwabCashInfo(),
+      activity: cashActivity({ trades: state.trades, dividends: state.dividends, lots: state.lots, realized: state.realized, cashflows: state.cashflows, options: state.options }) });
+    const lack = [["TWD", "台幣"], ["USD", "美元"]].filter(([c]) => !cash[c].ok).map(([, name]) => name);
+    if (lack.length) out.push({ id: "cash", title: `確認${lack.join("和")}現金`, text: "上次確認之後有變動或太久了，確認後總資產才算得準。", href: "#/cashflows", action: "確認" });
+  }
+  const noPrice = allPositions().filter((p) => p.marketValue === null && (p.shares === null || p.shares > 0));
+  if (noPrice.length) out.push({ id: "price", title: `${noPrice.length} 檔沒有現價`,
+    text: noPrice.slice(0, 3).map((p) => symbolName(p.symbol, p.market) || p.symbol).join("、") + (noPrice.length > 3 ? " 等" : "") + "，沒有算進市值。",
+    href: "#/stock/" + encodeURIComponent(holdingKey(noPrice[0].market, noPrice[0].symbol)), action: "看看" });
+  const wrongMarket = wrongMarketGroups();
+  if (wrongMarket.length) out.push({ id: "market", title: "有交易可能選錯市場", text: wrongMarket.map((g) => g.symbol).join("、"), node: () => wrongMarketFlash(wrongMarket) });
+  const issues = [...computeBook(state.trades).issues.map((i) => `${i.symbol} ${i.message}`),
+    ...state.positions.filter((p) => p.totalCost === null).map((p) => `${p.symbol} 券商尚未提供完整成本`)];
+  if (issues.length) out.push({ id: "issues", title: "有持股資料不完整", text: issues.join("；") + "。沒有計入成本和損益，原始交易還在。", href: "#/ledger", action: "查看" });
+  return out;
+}
+
+const syncText = () => document.getElementById("syncBadge")?.textContent || "—";
+const toggleTheme = () => applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+function moreGroups() {
+  const upcoming = () => state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS).length;
+  return [
+    ["資產", [{ title: "曝險", href: "#/exposure" }, { title: "資產快照", href: "#/snapshots", value: () => (state.snapshots.length ? `最近 ${state.snapshots.at(-1).date.slice(5).replace("-", "/")}` : "") },
+      { title: "股利", href: "#/dividends" }, { title: "選擇權", href: "#/options", value: () => { const n = state.options.filter((o) => o.status === "open" && !o.staleOpen).length; return n ? `${n} 個未平倉` : "沒有未平倉"; } }]],
+    ["績效", [{ title: "已實現", href: "#/realized" }, { title: "損益走勢", href: "#/chart" }, { title: "投資績效", href: "#/performance" }, { title: "交易統計", href: "#/stats" }]],
+    ["核對", [{ title: "交易紀錄與匯入", href: "#/ledger" }, { title: "入出金與現金", href: "#/cashflows" }, { title: "對帳中心", href: "#/reconciliation" },
+      { title: "提醒", href: "#/reminders", value: () => (upcoming() ? `${upcoming()} 件` : "近期沒有") }]],
+    ["工具", [{ title: "匯入紀錄與垃圾桶", href: "#/trash" }, { title: "我的帳號與備份", href: "#/account" },
+      ...(session.owner ? [{ title: "設定", href: "#/settings" }] : [])]],
+    ["這個 App", [{ title: "同步", run: () => {}, value: syncText },
+      { title: "佈景", run: toggleTheme, value: () => (document.documentElement.getAttribute("data-theme") === "dark" ? "深色" : "淺色") },
+      { title: "換回舊版面", run: () => { setAppLayout("classic"); location.hash = "#/"; render(); }, value: () => "隨時可以再換回來" },
+      { title: "登出", run: () => { if (confirm("要登出嗎？")) document.getElementById("signOutBtn").click(); } }]],
+  ];
+}
+
+let motionInstance = null;
+const motion = () => (motionInstance ??= createMotion({
+  el, state, fmtMoney, fmtNum, fmtShares, fmtDate, symbolName, sectorOf, usdTwdRate, toTwd, quoteFor, holdingKey, saveQuote, toast,
+  allPositions, allTransactions, todos: todoItems, moreGroups,
+  sourceLabel: (p) => [SOURCE_LABEL[p.source] || p.source, p.cond && p.cond !== "Cash" ? COND_LABEL[p.cond] || p.cond : null].filter(Boolean).join(" "),
+  searchLedger: (symbol) => { viewOptions.ledgerQuery = symbol; viewOptions.ledgerPage = 1; viewOptions.ledgerYear = viewOptions.ledgerMonth = "all"; },
+  openAdd: () => {
+    location.hash = "#/ledger";
+    setTimeout(() => { const f = document.getElementById("tradeForm"); if (f?.classList.contains("hidden")) toggleTradeForm(); f?.scrollIntoView({ block: "center" }); }, 60);
+  },
+}));
+window.addEventListener("resize", () => { if (motionInstance && document.body.classList.contains("mo")) motionInstance.resize(); });
 
 /* ---------- 總覽新版：一句話開頭 + 帳本式清單 ---------- */
 
@@ -4645,6 +4730,8 @@ const ROUTE_ALIASES = { "/trades": "/ledger" };
 function currentRoute() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const route = ROUTE_ALIASES[hash] || hash;
+  if (motionOn()) { if (route === "/more" || route.startsWith("/stock/")) return route; }
+  else if (route.startsWith("/stock/")) return "/positions";
   return ROUTES[route] ? route : "/";
 }
 
@@ -4654,6 +4741,8 @@ let renderQueued = false;
 function formFocused() {
   const a = document.activeElement;
   if (!a || !a.closest?.("#view")) return false;
+  // 新版日誌的日期滑桿停在焦點上時照樣更新：那裡只改數值，不會重建
+  if (a.type === "range" && a.closest(".mo-page")) return false;
   // 送出按鈕也算：按下到放開之間重繪會讓這次點擊落空
   return /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.closest("form");
 }
@@ -4707,11 +4796,25 @@ function render() {
   }
   syncMoreNav(route);
   const view = document.getElementById("view");
+  const mo = motionOn();
+  document.body.classList.toggle("mo", mo);
+  if (mo && motion().handles(route)) {
+    view.dataset.route = "mo";
+    try { motion().render(route, view); } catch (err) { motion().leave(); view.replaceChildren(blankslate("資料需要核對", err.message)); }
+    return;
+  }
+  motionInstance?.leave();
   try {
     const routeChanged = view.dataset.route !== route;
     view.replaceChildren(ROUTES[route]());
     view.dataset.route = route;
     enhanceView(view, route, routeChanged);
+    if (mo) {
+      // 提醒集中在「更多」，沿用舊內容的頁面不再每頁重複
+      motion().frame(route, document.querySelector(`.tabnav a[data-route="${route}"]`)?.textContent || "", view);
+      if (routeChanged) window.scrollTo(0, 0);
+      return;
+    }
     const age = syncAgeDays();
     if (age !== null && age > SYNC_STALE_DAYS) {
       view.prepend(el("div", { class: "flash flash-danger", role: "alert", text:
@@ -4791,10 +4894,7 @@ function initTheme() {
   const preferred =
     saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   applyTheme(preferred);
-  document.getElementById("themeBtn").addEventListener("click", () => {
-    const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    applyTheme(next);
-  });
+  document.getElementById("themeBtn").addEventListener("click", toggleTheme);
 }
 
 /* ---------- auth + boot ---------- */

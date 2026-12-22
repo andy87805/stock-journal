@@ -12,8 +12,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", r => r.abort());
     await page.setContent(fs.readFileSync("web/index.html", "utf8").replace(/<script[\s\S]*?<\/script>/g, ""));
-    await page.addStyleTag({ content: fs.readFileSync("web/styles.css", "utf8") });
-    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation", "corporate-actions", "schwab-positions"]) {
+    for (const css of ["styles", "motion"]) await page.addStyleTag({ content: fs.readFileSync(`web/${css}.css`, "utf8") });
+    for (const name of ["performance", "option-marks", "broker-baseline", "cashflows", "cash-balance", "reconciliation", "exposure-view", "pnl-view", "trade-form", "import-freshness", "allocation", "corporate-actions", "schwab-positions", "motion", "motion-ui"]) {
       const source = fs.readFileSync("web/" + name + ".mjs", "utf8");
       const names = [...source.matchAll(/export (?:async )?(?:function|const) (\w+)/g)].map(m => m[1]);
       await page.addScriptTag({ content: "(()=>{" + source.replace(/^import .*$/gm, "").replace(/export /g, "") + ";Object.assign(window,{" + names.join(",") + "});})();" });
@@ -31,7 +31,52 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       state.symbols={'TW:2330':{name:'台積電'},'TW:0050':{name:'元大台灣50'}};
       state.realized=[100,-40,200,-80,120].map((pnl,i)=>({symbol:'TEST',market:'TW',currency:'TWD',sellDate:new Date(2026,i,12),pnl,entryCost:100}));
     ` });
-    // 總覽新版／原版切換：預設新版，切到原版是六張卡片，再切回來
+    // 新版手機畫面：日誌 → 展開色塊 → 個股明細 → 持股 → 更多 → 換回舊版面
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => {
+      window.addEventListener("hashchange", render);
+      const day = new Date(Date.now() + 8 * 3600000 - 86400000).toISOString().slice(0, 10);
+      window.keepSnapshots = state.snapshots;
+      state.positions.forEach((p) => { p.unrealizedPnl = p.marketValue - p.totalCost; });
+      state.snapshots = [{ date: day, holdings: [{ symbol: "2330", market: "TW", currency: "TWD", shares: 1, marketValue: 500 }, { symbol: "0050", market: "TW", currency: "TWD", shares: 1, marketValue: 310 }] }];
+      location.hash = "#/"; render();
+    });
+    assert.equal(await page.locator("#topbar").isVisible(), false);
+    assert.equal(await page.locator(".mo-journal .mo-total .roll-sr").innerText(), "1,000");
+    assert.match(await page.locator(".mo-journal .mo-change").innerText(), /漲 90/); // 600-500 + 300-310；TEST 沒有前一天的價格
+    assert.equal(await page.locator(".mo-tile").count(), 3);
+    await page.locator(".mo-tile").first().click();
+    assert.equal(await page.locator(".mo-tile.is-open").count(), 1);
+    await page.evaluate(() => { window.keepTile = document.querySelector(".mo-tile"); render(); });
+    assert.equal(await page.evaluate(() => window.keepTile.isConnected), true, "資料更新不可重建色塊");
+    await page.locator(".mo-open-link").click();
+    assert.match(await page.locator(".mo-detail").innerText(), /台積電 2330[\s\S]*賺 100（\+20\.0%）/);
+    await page.locator(".mo-back").click();
+    await page.waitForFunction(() => !document.querySelector(".mo-detail"));
+    await page.locator('#moNav a[href="#/positions"]').click();
+    assert.equal(await page.locator(".mo-item").count(), 3);
+    await page.getByRole("button", { name: "漲跌" }).click();
+    await page.locator('#moNav a[href="#/more"]').click();
+    await page.locator('.mo-more-row[href="#/exposure"]').click();
+    assert.equal(await page.locator(".mo-subhead h1").innerText(), "曝險");
+    for (const route of ["/", "/positions", "/more", "/stock/TW%3A2330", "/ledger", "/realized", "/options", "/reconciliation", "/cashflows", "/snapshots", "/dividends", "/reminders", "/trash", "/account", "/stats", "/chart", "/performance"]) {
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.evaluate(r => { location.hash = "#" + r; render(); }, route);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `新版 ${route} ${width}px 左右超出`);
+        assert.doesNotMatch(await page.locator("#view").innerText(), /資料需要核對/, route);
+      }
+    }
+    await page.evaluate(() => { location.hash = "#/more"; render(); });
+    await page.locator(".mo-more-row", { hasText: "換回舊版面" }).click();
+    assert.equal(await page.locator("#topbar").isVisible(), true);
+    assert.equal(await page.locator("#moNav").isVisible(), false);
+    assert.equal(await page.locator(".mo-root").count(), 0);
+    assert.equal(await page.getByRole("button", { name: /改用新版畫面/ }).count(), 1);
+    await page.evaluate(() => { state.snapshots = window.keepSnapshots; window.removeEventListener("hashchange", render); });
+    await page.emulateMedia({ reducedMotion: null });
+    // 以下檢查舊版面。總覽新版／原版切換：預設新版，切到原版是六張卡片，再切回來
     await page.evaluate(() => { location.hash = "#/"; render(); });
     assert.equal(await page.locator(".ov-hero").count(), 1);
     await page.getByRole("button", { name: /換回原版總覽/ }).click();
