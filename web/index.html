@@ -18,7 +18,8 @@
     <link rel="stylesheet" href="motion.css" />
   </head>
   <body>
-    <div class="auth-gate" id="authGate">
+    <!-- is-booting：還不知道有沒有登入前只顯示標誌。登入框太早出現，iPhone 自動帶入密碼時會把整頁放大 -->
+    <div class="auth-gate is-booting" id="authGate">
       <div class="auth-card">
         <div class="brand">
           <!-- K 線標誌，跟主畫面圖示同一個造型 -->
@@ -43,6 +44,7 @@
           </svg>
           <div>StockJournal</div>
         </div>
+        <p class="boot-hint">還在連線。如果一直停在這裡，請檢查網路後重新打開。</p>
         <div class="box">
           <div class="box-body">
             <div class="auth-error hidden" id="authError"></div>

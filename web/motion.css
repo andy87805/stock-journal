@@ -13,6 +13,7 @@ body:not(.mo) #moNav { display: none; }
 #view.hidden ~ #moNav { display: none; }
 body.mo { background: var(--canvas); }
 body.mo .topbar { display: none; }
+body.mo main#view { overflow-x: clip; } /* 動畫途中超出右邊的部分裁掉，不可撐寬頁面 */
 body.mo main#view { max-width: 700px; padding: max(14px, calc(env(safe-area-inset-top, 0px) * var(--top-blur-zone))) 20px calc(var(--mo-nav-h) + 28px + env(safe-area-inset-bottom, 0px)); }
 /* 狀態列底下墊一條底色：淺色佈景時狀態列的字是白色，內容捲上來也不會疊在一起 */
 body.mo::before { content: ""; position: fixed; z-index: 30; top: 0; left: 0; right: 0; height: env(safe-area-inset-top, 0px); background: var(--mo-strip); }

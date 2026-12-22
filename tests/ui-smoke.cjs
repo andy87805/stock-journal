@@ -78,6 +78,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         await page.evaluate(r => { location.hash = "#" + r; render(); }, route);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `新版 ${route} ${width}px 左右超出`);
         assert.doesNotMatch(await page.locator("#view").innerText(), /資料需要核對/, route);
+        // iPhone 遇到小於 16px 的輸入框會自動放大整頁
+        assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("input:not([type=checkbox]):not([type=range]), select, textarea")].filter(n => parseFloat(getComputedStyle(n).fontSize) < 16).map(n => n.id || n.outerHTML.slice(0, 80))), [], route);
       }
     }
     // 損益：月曆點一天會回到日誌的那一天

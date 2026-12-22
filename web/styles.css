@@ -616,6 +616,11 @@ textarea:focus {
   padding: 24px;
 }
 
+.auth-gate.is-booting :is(.box, .blankslate) { display: none; }
+.boot-hint { display: none; text-align: center; font-size: 14px; color: var(--fg-muted); }
+.is-booting .boot-hint { display: block; animation: boot-hint .3s 6s backwards; }
+@keyframes boot-hint { from { opacity: 0; } }
+
 .auth-card {
   width: 100%;
   max-width: 308px;
@@ -1139,4 +1144,9 @@ label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 1
 }
 @media (prefers-reduced-motion: reduce) {
   .view-enter .ov-head, .view-enter .ov-row { animation: none; }
+}
+
+/* iPhone 點到字小於 16px 的輸入框會自動放大整頁，而且不會縮回來 */
+@media (max-width: 700px), (pointer: coarse) {
+  input:where(:not([type="checkbox"]):not([type="range"])), select, textarea { font-size: 16px !important; }
 }

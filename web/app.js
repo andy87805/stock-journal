@@ -4997,6 +4997,15 @@ async function ensureProfile(user) {
   }
 }
 
+// 把 iPhone 自動放大的畫面縮回原樣。限制只掛一下子，之後仍可用兩指放大
+function resetZoom() {
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (!meta || !(window.visualViewport?.scale > 1.01)) return;
+  const normal = meta.content;
+  meta.content = normal + ", maximum-scale=1";
+  setTimeout(() => { meta.content = normal; }, 400);
+}
+
 function initAuth() {
   const gate = document.getElementById("authGate");
   const form = document.getElementById("authForm");
@@ -5095,6 +5104,7 @@ function initAuth() {
 
     const active = !!user && session.allowed;
     gate.classList.toggle("hidden", !!user);
+    gate.classList.remove("is-booting");
     pendingBox.classList.toggle("hidden", !user || session.allowed);
     document.getElementById("topbar").classList.toggle("hidden", !active);
     document.getElementById("view").classList.toggle("hidden", !active);
@@ -5111,6 +5121,8 @@ function initAuth() {
       ensureProfile(user);
       subscribe();
       render();
+      document.activeElement?.blur?.();
+      setTimeout(resetZoom, 50);
     }
     if (!user) {
       document.getElementById("authPassword").value = "";
