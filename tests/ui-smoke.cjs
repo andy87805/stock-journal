@@ -55,12 +55,24 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await page.locator(".mo-back").click();
     await page.waitForFunction(() => !document.querySelector(".mo-detail"));
     await page.locator('#moNav a[href="#/positions"]').click();
+    await page.locator(".mo-item").first().waitFor();
     assert.equal(await page.locator(".mo-item").count(), 3);
     await page.getByRole("button", { name: "漲跌" }).click();
     await page.locator('#moNav a[href="#/more"]').click();
-    await page.locator('.mo-more-row[href="#/exposure"]').click();
+    const exposureRow = page.locator("button.mo-more-row", { hasText: "曝險" });
+    await exposureRow.click();
+    assert.equal(await exposureRow.getAttribute("aria-expanded"), "true");
+    assert.ok(await page.locator(".mo-acc.is-open .mo-acc-item").count() >= 1);
+    // 每一個預覽都要能展開，不能出現程式錯誤或空白
+    for (const name of ["資產快照", "股利", "選擇權", "交易統計", "交易紀錄與匯入", "入出金與現金", "提醒", "曝險"]) {
+      const row = page.locator("button.mo-more-row", { hasText: name });
+      if (await row.getAttribute("aria-expanded") !== "true") await row.click();
+      assert.doesNotMatch(await page.locator(".mo-acc.is-open").innerText(), /undefined|NaN|null/, name);
+      assert.equal(await page.locator(".mo-acc.is-open").count(), 1, name);
+    }
+    await page.locator('.mo-acc.is-open a[href="#/exposure"]').click();
     assert.equal(await page.locator(".mo-subhead h1").innerText(), "曝險");
-    for (const route of ["/", "/positions", "/more", "/stock/TW%3A2330", "/ledger", "/realized", "/options", "/reconciliation", "/cashflows", "/snapshots", "/dividends", "/reminders", "/trash", "/account", "/stats", "/chart", "/performance"]) {
+    for (const route of ["/", "/positions", "/pnl", "/more", "/stock/TW%3A2330", "/ledger", "/realized", "/options", "/reconciliation", "/cashflows", "/snapshots", "/dividends", "/reminders", "/trash", "/account", "/stats", "/chart", "/performance"]) {
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await page.evaluate(r => { location.hash = "#" + r; render(); }, route);
@@ -68,6 +80,45 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         assert.doesNotMatch(await page.locator("#view").innerText(), /資料需要核對/, route);
       }
     }
+    // 損益：月曆點一天會回到日誌的那一天
+    await page.locator('#moNav a[href="#/pnl"]').click();
+    await page.locator(".mo-pnl").waitFor();
+    assert.equal(await page.locator(".mo-bar-box").count(), 12);
+    assert.equal(await page.locator(".mo-cell:not([disabled])").count(), 1);
+    await page.locator(".mo-cell:not([disabled])").click();
+    await page.waitForFunction(() => document.querySelector(".mo-journal"));
+
+    // 新增交易：缺欄位要擋、寫入失敗要講、成功才關；寫入內容和舊表單相同
+    await page.evaluate(() => { window.realAdd = addManualTrade; window.wrote = []; addManualTrade = async (t) => { if (window.failOnce) { window.failOnce = false; throw new Error("測試斷線"); } window.wrote.push(t); }; });
+    await page.locator(".mo-plus").click();
+    await page.locator(".mo-save").click();
+    assert.ok((await page.locator(".mo-sheet .form-error").innerText()).length > 0);
+    await page.locator("#moSymbol").fill("AAPL");
+    assert.equal(await page.locator('.mo-sheet [aria-label="市場"] [aria-pressed="true"]').innerText(), "美股");
+    await page.locator("#moSymbol").fill("2330");
+    assert.equal(await page.locator('.mo-sheet [aria-label="市場"] [aria-pressed="true"]').innerText(), "台股");
+    await page.locator("#moTradePrice").fill("600");
+    await page.locator("#moQty").fill("2");
+    assert.equal(await page.locator(".mo-sheet-sum .roll-sr").innerText(), "1,200");
+    await page.evaluate(() => { window.failOnce = true; });
+    await page.locator(".mo-save").click();
+    assert.match(await page.locator(".mo-sheet .form-error").innerText(), /沒有存成功/);
+    assert.equal(await page.evaluate(() => window.wrote.length), 0);
+    assert.equal(await page.locator("#moQty").inputValue(), "2", "失敗時不可清掉已填的內容");
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.ok(await page.locator(".mo-sheet").evaluate(n => n.scrollWidth <= n.clientWidth), `新增交易 ${width}px 左右超出`);
+    }
+    await page.locator(".mo-save").click();
+    await page.waitForFunction(() => !document.querySelector(".mo-sheet"));
+    const wrote = await page.evaluate(() => { addManualTrade = window.realAdd; return window.wrote; });
+    assert.equal(wrote.length, 1);
+    assert.deepEqual([wrote[0].symbol, wrote[0].market, wrote[0].side, wrote[0].quantity, wrote[0].price, wrote[0].currency], ["2330", "TW", "buy", 2, 600, "TWD"]);
+    await page.locator(".mo-plus").click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".mo-sheet"));
+    assert.equal(await page.evaluate(() => document.getElementById("view").inert), false);
+
     await page.evaluate(() => { location.hash = "#/more"; render(); });
     await page.locator(".mo-more-row", { hasText: "換回舊版面" }).click();
     assert.equal(await page.locator("#topbar").isVisible(), true);

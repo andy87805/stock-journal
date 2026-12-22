@@ -2268,6 +2268,9 @@ function setAppLayout(v) {
 const motionOn = () => phoneWidth() && appLayout() === "new";
 phoneQuery?.addEventListener?.("change", () => render());
 
+const cashNow = () => (state.cashBalance ? cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, schwabCash: schwabCashInfo(),
+  activity: cashActivity({ trades: state.trades, dividends: state.dividends, lots: state.lots, realized: state.realized, cashflows: state.cashflows, options: state.options }) }) : null);
+
 // 需要使用者處理的事。舊版散在各頁頂端的黃色提示，新版集中在「更多」與日誌右上角。
 function todoItems() {
   const out = [];
@@ -2281,8 +2284,7 @@ function todoItems() {
     if (fresh.stale) out.push({ id: "schwab", title: "匯入嘉信", text: `上次匯入是 ${fresh.ageDays ?? "?"} 天前，美股交易和股利可能有缺。`, href: "#/ledger", action: "匯入" });
   }
   if (state.cashBalance) {
-    const cash = cashStatus(state.cashBalance, new Date(), { brokerCash: state.brokerCash, schwabCash: schwabCashInfo(),
-      activity: cashActivity({ trades: state.trades, dividends: state.dividends, lots: state.lots, realized: state.realized, cashflows: state.cashflows, options: state.options }) });
+    const cash = cashNow();
     const lack = [["TWD", "台幣"], ["USD", "美元"]].filter(([c]) => !cash[c].ok).map(([, name]) => name);
     if (lack.length) out.push({ id: "cash", title: `確認${lack.join("和")}現金`, text: "上次確認之後有變動或太久了，確認後總資產才算得準。", href: "#/cashflows", action: "確認" });
   }
@@ -2300,14 +2302,63 @@ function todoItems() {
 
 const syncText = () => document.getElementById("syncBadge")?.textContent || "—";
 const toggleTheme = () => applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+// 「更多」每一列展開後的預覽。{ a 名稱, b 數值, n 有給就畫長條, tone 紅綠 }
+const previews = {
+  exposure() {
+    const bySector = new Map();
+    let total = 0;
+    for (const p of allPositions()) {
+      const v = toTwd(p.marketValue, p.currency);
+      if (v === null) continue;
+      const name = sectorOf(p.symbol, p.market);
+      bySector.set(name, (bySector.get(name) || 0) + v); total += v;
+    }
+    const top = [...bySector].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return top.length ? top.map(([a, v]) => ({ a, b: fmtNum((v / total) * 100, 1) + "%", n: v })) : [{ a: "還沒有可以換算的市值", b: "" }];
+  },
+  snapshots: () => (state.snapshots.length ? state.snapshots.slice(-4).reverse().map((s) => ({ a: s.date.slice(5).replace("-", "/"),
+    b: fmtMoney(s.knownHoldingsValueTwd ?? null) + (s.holdingsComplete ? "" : "（部分）") })) : [{ a: "還沒有快照", b: "" }]),
+  dividends() {
+    const rows = [...state.dividends.map((d) => ({ ...d })), ...brokerDividendTotals()], by = new Map();
+    for (const d of rows) { const v = toTwd(d.amount, d.currency); if (v === null) continue; const k = symbolName(d.symbol, d.market) || d.symbol; by.set(k, (by.get(k) || 0) + v); }
+    const top = [...by].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return top.length ? top.map(([a, v]) => ({ a, b: fmtMoney(v), n: v })) : [{ a: "還沒有股利紀錄", b: "" }];
+  },
+  options() {
+    const open = state.options.filter((o) => o.status === "open" && !o.staleOpen).slice(0, 4);
+    return open.length ? open.map((o) => ({ a: `${o.underlying} ${o.kind === "C" ? "買權" : "賣權"} ${fmtNum(o.strike, 0)}`, b: `${o.expiry.slice(5).replace("-", "/")} 到期` })) : [{ a: "目前沒有未平倉", b: "" }];
+  },
+  stats() {
+    const lots = allRealized(), wins = lots.filter((l) => l.pnl > 0), losses = lots.filter((l) => l.pnl < 0), held = lots.filter((l) => l.holdingDays !== null);
+    if (!lots.length) return [{ a: "還沒有平倉紀錄", b: "" }];
+    return [{ a: "勝率", b: fmtNum((wins.length / lots.length) * 100, 0) + "%" }, { a: "賺的／賠的", b: `${wins.length} 筆／${losses.length} 筆` },
+      { a: "平均持有", b: held.length ? fmtNum(held.reduce((s, l) => s + l.holdingDays, 0) / held.length, 0) + " 天" : "—" }];
+  },
+  ledger() {
+    const rows = allTransactions().filter((t) => t.date).slice(0, 4);
+    return rows.length ? rows.map((t) => ({ a: `${fmtDate(t.date).slice(5).replace("-", "/")} ${t.side === "buy" ? "買進" : "賣出"} ${symbolName(t.symbol, t.market) || t.symbol}`,
+      b: t.amount !== null ? fmtMoney(t.amount, t.currency) : t.pnl !== null ? "損益 " + fmtMoney(t.pnl, t.currency) : "—" })) : [{ a: "還沒有交易", b: "" }];
+  },
+  cash() {
+    const cash = cashNow();
+    if (!cash) return [{ a: "還沒有確認過現金餘額", b: "" }];
+    return [["TWD", "台幣"], ["USD", "美元"]].map(([c, a]) => ({ a, b: cash[c].ok ? fmtMoney(cash[c].amount, c, c === "USD" ? 2 : 0) : "待確認" }));
+  },
+  reminders() {
+    const next = state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS).slice(0, 4);
+    return next.length ? next.map((e) => ({ a: symbolName(e.symbol, e.market) || e.symbol, b: `${e.type === "earnings" ? "財報" : "除權息"} ${fmtDate(e.eventDate).slice(5).replace("-", "/")}` })) : [{ a: "近期沒有除權息或財報", b: "" }];
+  },
+};
 function moreGroups() {
   const upcoming = () => state.events.filter((e) => e.eventDate.getTime() >= Date.now() - DAY_MS).length;
+  const openOptions = () => state.options.filter((o) => o.status === "open" && !o.staleOpen).length;
   return [
-    ["資產", [{ title: "曝險", href: "#/exposure" }, { title: "資產快照", href: "#/snapshots", value: () => (state.snapshots.length ? `最近 ${state.snapshots.at(-1).date.slice(5).replace("-", "/")}` : "") },
-      { title: "股利", href: "#/dividends" }, { title: "選擇權", href: "#/options", value: () => { const n = state.options.filter((o) => o.status === "open" && !o.staleOpen).length; return n ? `${n} 個未平倉` : "沒有未平倉"; } }]],
-    ["績效", [{ title: "已實現", href: "#/realized" }, { title: "損益走勢", href: "#/chart" }, { title: "投資績效", href: "#/performance" }, { title: "交易統計", href: "#/stats" }]],
-    ["核對", [{ title: "交易紀錄與匯入", href: "#/ledger" }, { title: "入出金與現金", href: "#/cashflows" }, { title: "對帳中心", href: "#/reconciliation" },
-      { title: "提醒", href: "#/reminders", value: () => (upcoming() ? `${upcoming()} 件` : "近期沒有") }]],
+    ["資產", [{ title: "曝險", href: "#/exposure", preview: previews.exposure, value: () => { const top = previews.exposure()[0]; return top.n ? `${top.a}最多` : ""; } },
+      { title: "資產快照", href: "#/snapshots", preview: previews.snapshots, value: () => (state.snapshots.length ? `最近 ${state.snapshots.at(-1).date.slice(5).replace("-", "/")}` : "") },
+      { title: "股利", href: "#/dividends", preview: previews.dividends }, { title: "選擇權", href: "#/options", preview: previews.options, value: () => (openOptions() ? `${openOptions()} 個未平倉` : "沒有未平倉") }]],
+    ["績效", [{ title: "投資績效", href: "#/performance" }, { title: "交易統計", href: "#/stats", preview: previews.stats }]],
+    ["核對", [{ title: "交易紀錄與匯入", href: "#/ledger", preview: previews.ledger, more: "看全部、修改或匯入" }, { title: "入出金與現金", href: "#/cashflows", preview: previews.cash, more: "確認現金或記入出金" },
+      { title: "對帳中心", href: "#/reconciliation" }, { title: "提醒", href: "#/reminders", preview: previews.reminders, value: () => (upcoming() ? `${upcoming()} 件` : "近期沒有") }]],
     ["工具", [{ title: "匯入紀錄與垃圾桶", href: "#/trash" }, { title: "我的帳號與備份", href: "#/account" },
       ...(session.owner ? [{ title: "設定", href: "#/settings" }] : [])]],
     ["這個 App", [{ title: "同步", run: () => {}, value: syncText },
@@ -2323,10 +2374,7 @@ const motion = () => (motionInstance ??= createMotion({
   allPositions, allTransactions, todos: todoItems, moreGroups,
   sourceLabel: (p) => [SOURCE_LABEL[p.source] || p.source, p.cond && p.cond !== "Cash" ? COND_LABEL[p.cond] || p.cond : null].filter(Boolean).join(" "),
   searchLedger: (symbol) => { viewOptions.ledgerQuery = symbol; viewOptions.ledgerPage = 1; viewOptions.ledgerYear = viewOptions.ledgerMonth = "all"; },
-  openAdd: () => {
-    location.hash = "#/ledger";
-    setTimeout(() => { const f = document.getElementById("tradeForm"); if (f?.classList.contains("hidden")) toggleTradeForm(); f?.scrollIntoView({ block: "center" }); }, 60);
-  },
+  allRealized, saveManualTrade, stepper, guessMarket,
 }));
 window.addEventListener("resize", () => { if (motionInstance && document.body.classList.contains("mo")) motionInstance.resize(); });
 
@@ -3360,6 +3408,31 @@ function toggleTradeForm() {
   if (f) f.classList.toggle("hidden");
 }
 
+// 新舊兩套表單共用：檢查、必要時再問一次、寫入。回傳 { ok }、{ error } 或使用者取消時的 {}
+async function saveManualTrade(raw) {
+  const market = raw.market === "US" ? "US" : "TW";
+  const payload = {
+    symbol: String(raw.symbol || "").trim().toUpperCase(),
+    market,
+    side: raw.side === "sell" ? "sell" : "buy",
+    quantity: Number(raw.quantity) || 0,
+    price: Number(raw.price) || 0,
+    fee: Number(raw.fee) || 0,
+    tax: Number(raw.tax) || 0,
+    currency: market === "US" ? "USD" : "TWD",
+    note: String(raw.note || "").trim(),
+  };
+  const held = allPositions()
+    .filter((p) => p.market === market && p.symbol === canonicalSymbol(market, payload.symbol))
+    .reduce((sum, p) => sum + (p.shares || 0), 0);
+  const { errors, warnings } = checkManualTrade({ ...payload, date: raw.date }, held);
+  if (errors.length) return { error: errors.join("；") };
+  if (warnings.length && !confirm(warnings.join("\n") + "\n\n確定要儲存嗎？")) return {};
+  payload.tradeDate = new Date(raw.date).toISOString();
+  await addManualTrade(payload);
+  return { ok: true };
+}
+
 function buildTradeForm() {
   const today = new Date();
   const inputs = {};
@@ -3409,38 +3482,19 @@ function buildTradeForm() {
     {
       onsubmit: async (ev) => {
         ev.preventDefault();
-        const market = inputs.market.value;
-        const payload = {
-          symbol: inputs.symbol.value.trim().toUpperCase(),
-          market,
-          side: inputs.side.value,
-          quantity: Number(inputs.quantity.value) || 0,
-          price: Number(inputs.price.value) || 0,
-          fee: Number(inputs.fee.value) || 0,
-          tax: Number(inputs.tax.value) || 0,
-          currency: market === "US" ? "USD" : "TWD",
-          note: inputs.note.value.trim(),
-        };
         message.textContent = "";
-        const held = allPositions()
-          .filter((p) => p.market === market && p.symbol === canonicalSymbol(market, payload.symbol))
-          .reduce((sum, p) => sum + (p.shares || 0), 0);
-        const { errors, warnings } = checkManualTrade({ ...payload, date: inputs.date.value }, held);
-        if (errors.length) {
-          message.textContent = errors.join("；");
-          return;
-        }
-        if (warnings.length && !confirm(warnings.join("\n") + "\n\n確定要儲存嗎？")) return;
-        payload.tradeDate = new Date(inputs.date.value).toISOString();
         submit.disabled = true;
+        let result;
         try {
-          await addManualTrade(payload);
+          result = await saveManualTrade({ symbol: inputs.symbol.value, market: inputs.market.value, side: inputs.side.value,
+            quantity: inputs.quantity.value, price: inputs.price.value, fee: inputs.fee.value, tax: inputs.tax.value,
+            note: inputs.note.value, date: inputs.date.value });
         } catch (err) {
-          message.textContent = "儲存失敗，資料沒有寫入：" + (err.message || err);
-          return;
+          result = { error: "儲存失敗，資料沒有寫入：" + (err.message || err) };
         } finally {
           submit.disabled = false;
         }
+        if (!result.ok) { message.textContent = result.error || ""; return; }
         marketTouched = false;
         inputs.symbol.value = "";
         inputs.quantity.value = "";
@@ -4730,8 +4784,9 @@ const ROUTE_ALIASES = { "/trades": "/ledger" };
 function currentRoute() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const route = ROUTE_ALIASES[hash] || hash;
-  if (motionOn()) { if (route === "/more" || route.startsWith("/stock/")) return route; }
+  if (motionOn()) { if (route === "/more" || route === "/pnl" || route.startsWith("/stock/")) return route; }
   else if (route.startsWith("/stock/")) return "/positions";
+  else if (route === "/pnl") return "/realized";
   return ROUTES[route] ? route : "/";
 }
 
@@ -4804,6 +4859,7 @@ function render() {
     return;
   }
   motionInstance?.leave();
+  if (!mo) motionInstance?.closeAll();
   try {
     const routeChanged = view.dataset.route !== route;
     view.replaceChildren(ROUTES[route]());

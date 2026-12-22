@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { groupHoldings, buildDays, eventsByDay, pickTiles, tileLayout, shade, curvePoints, smoothPath, priceIndex, taipeiDate } from "../web/motion.mjs";
+import { groupHoldings, buildDays, eventsByDay, pickTiles, tileLayout, shade, curvePoints, smoothPath, priceIndex, taipeiDate, monthCells, monthsWithDays, realizedByMonth, thousands } from "../web/motion.mjs";
 
 const tw = (symbol, shares, price, extra = {}) => ({ symbol, market: "TW", currency: "TWD", shares, cost: shares * 10, marketValue: price === null ? null : shares * price, ...extra });
 const us = (symbol, shares, price) => ({ symbol, market: "US", currency: "USD", shares, cost: shares * 10, marketValue: shares * price });
@@ -99,4 +99,23 @@ test("前一天有價、這天抓不到的檔數要標出來", () => {
   assert.equal(days[1].lost, 1);
   assert.equal(days[1].changeTwd, 1);
   assert.equal(days[0].lost, 0);
+});
+
+test("月曆從星期一開始，週末有資料才多一欄；月份清單包含本月", () => {
+  const d = (date, changeTwd = 1) => ({ date, changeTwd });
+  const a = monthCells([d("2026-12-22")], 2026, 12);
+  assert.equal(a.columns, 5);
+  assert.deepEqual([a.cells[0].n, a.cells[0].col, a.cells.length], [1, 2, 23]);
+  assert.equal(a.cells.find((c) => c.n === 22).day.date, "2026-12-22");
+  assert.equal(monthCells([d("2026-12-19")], 2026, 12).columns, 6);
+  assert.equal(monthCells([], 2028, 2).cells.at(-1).n, 29);
+  assert.deepEqual(monthsWithDays([d("2026-10-03"), d("2026-11-01", null)], now), ["2026-12", "2026-10"]);
+});
+
+test("每月已實現：換不成台幣的另外計數；千元寫法", () => {
+  const lot = (m, pnl, currency = "TWD", y = 2026) => ({ sellDate: new Date(y, m - 1, 5), pnl, currency });
+  const r = realizedByMonth([lot(1, 100), lot(1, -30), lot(12, 5, "USD"), lot(3, 9, "TWD", 2025)], 2026, (v, c) => (c === "TWD" ? v : null));
+  assert.equal(r.months[0], 70);
+  assert.deepEqual([r.total, r.skipped, r.count], [70, 1, 2]);
+  assert.deepEqual([thousands(46559), thousands(-134200), thousands(20), thousands(0)], ["+46.6", "−134", "0.0", "0.0"]);
 });

@@ -1,6 +1,6 @@
 // 新版手機畫面：日誌、持股、個股明細、更多。資料與格式化函式由 app.js 傳進來（ctx），這裡只管畫面與動效。
 // 畫面節點建好後就留著、只改數值，Firestore 監聽觸發重繪時動畫才不會被打斷或重播。
-import { buildDays, groupHoldings, eventsByDay, pickTiles, tileLayout, shade, curvePoints, smoothPath, priceIndex } from "./motion.mjs";
+import { buildDays, groupHoldings, eventsByDay, pickTiles, tileLayout, shade, curvePoints, smoothPath, priceIndex, monthCells, monthsWithDays, realizedByMonth, thousands } from "./motion.mjs";
 
 const NAV_ICONS = {
   journal: "M5 4h14v16H5zM9 4v16M12 9h4M12 13h4",
@@ -87,7 +87,7 @@ export function createMotion(ctx) {
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   const play = (node, cls) => { node.classList.remove(cls); void node.offsetWidth; node.classList.add(cls); };
 
-  const ui = { k: null, open: null, playing: null, sort: "value", market: "all", lastDay: null };
+  const ui = { k: null, open: null, playing: null, sort: "value", market: "all", lastDay: null, from: null, year: null, month: null, acc: null };
   let page = null;    // 目前掛著的主畫面 { name, node, update, leave }
   let detail = null;  // 蓋在上面的個股明細
   let origin = null;  // 明細從哪一列長出來
@@ -104,7 +104,10 @@ export function createMotion(ctx) {
     const toTwd = (v, c) => (v === null || v === undefined ? null : c === "TWD" ? v : c === "USD" && rate ? v * rate : null);
     const needsFx = live.some((p) => p.currency === "USD");
     const fxNote = !needsFx || ownRate ? "" : rate ? `（匯率沿用 ${md(lastFx.date)}）` : "（只含台股）";
-    const days = buildDays({ snapshots: state.snapshots.slice(-60), live, rate });
+    const all = buildDays({ snapshots: state.snapshots.slice(-300), live, rate, limit: 300 });
+    // 日誌平常看最近 30 天；從月曆點進更早的日子時，往前多帶幾天
+    const wanted = ui.from ? all.findIndex((d) => d.date === ui.from) : -1;
+    const days = all.slice(wanted < 0 ? -30 : Math.min(Math.max(0, all.length - 30), Math.max(0, wanted - 3)));
     const last = days.at(-1) || null;
     // 目前持股清單：沒有現價的也要列出來，不能從畫面上消失
     const now = [...groupHoldings(live).values()].map((g) => {
@@ -114,7 +117,7 @@ export function createMotion(ctx) {
         pnlPct: pnl !== null && g.cost ? (pnl / g.cost) * 100 : null, pnlTwd: toTwd(pnl, g.currency), costTwd: toTwd(g.cost, g.currency) };
     });
     const total = now.reduce((a, g) => a + (g.valueTwd || 0), 0);
-    return { days, last, now, total, fxNote, loaded: state.snapshotsLoaded || positions.length > 0 };
+    return { days, all, toTwd, last, now, total, fxNote, loaded: state.snapshotsLoaded || positions.length > 0 };
   }
 
   const transactionsAmount = (t) => {
@@ -348,13 +351,14 @@ export function createMotion(ctx) {
       if (wasLast && !ui.playing) ui.k = model.days.length - 1;
       else if (!ui.playing) { const at = model.days.findIndex((d) => d.date === ui.lastDay); ui.k = at < 0 ? model.days.length - 1 : at; }
       ui.k = Math.max(0, Math.min(ui.k, model.days.length - 1));
+      if (ui.jump) { const at = model.days.findIndex((d) => d.date === ui.jump); if (at >= 0) ui.k = at; ui.jump = null; }
       const sig = model.last.date + "|" + [...model.last.items.keys()].join();
       if (sig !== pickedFor) { picked = pickTiles(model.last); pickedFor = sig; }
       if (ui.open !== null && !picked.keys.includes(ui.open)) ui.open = null;
       events = journalEvents();
       paint();
       ui.lastDay = model.days[ui.k].date;
-    }, leave() { if (ui.playing) { clearInterval(ui.playing); ui.playing = null; } ui.open = null; ui.k = null; ui.lastDay = null; } };
+    }, leave() { if (ui.playing) { clearInterval(ui.playing); ui.playing = null; } ui.open = null; ui.k = null; ui.lastDay = null; ui.from = null; } };
   }
 
   // 粗估文字寬度（以字級為 1）：全形 1、半形 0.68
@@ -373,6 +377,7 @@ export function createMotion(ctx) {
       buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(i === at)));
     }
     sync();
+    node.sync = sync;
     return node;
   }
 
@@ -543,6 +548,173 @@ export function createMotion(ctx) {
     return { key, node, back, update };
   }
 
+  /* ---------- 損益 ---------- */
+
+  function motionPager(label) {
+    const text = el("h2", { class: "mo-h2" });
+    const prev = el("button", { type: "button", class: "mo-step", "aria-label": `前一個${label}` }, [motionIcon("M15 5l-7 7 7 7", 18, 2.6)]);
+    const next = el("button", { type: "button", class: "mo-step", "aria-label": `後一個${label}` }, [motionIcon("M9 5l7 7-7 7", 18, 2.6)]);
+    const node = el("div", { class: "mo-pager" }, [text, prev, next]);
+    return { node, set(title, onPrev, onNext) {
+      setText(text, title);
+      for (const [b, fn] of [[prev, onPrev], [next, onNext]]) { b.disabled = !fn; b.onclick = fn || null; b.classList.toggle("is-gone", !onPrev && !onNext); }
+    } };
+  }
+
+  function mountPnl() {
+    let data = null, calKey = "", barKey = "";
+    const when = el("p", { class: "mo-when" });
+    const total = motionRoller("mo-total-num");
+    const totalRow = el("p", { class: "mo-total" }, [total]);
+    const note = el("p", { class: "mo-note" });
+    const months = motionPager("月份"), years = motionPager("年度");
+    const cal = el("div", { class: "mo-cal" }), calNote = el("p", { class: "mo-note" });
+    const bars = el("div", { class: "mo-bars", role: "img" }), barNote = el("p", { class: "mo-note" });
+    const recent = el("div");
+    const node = el("div", { class: "mo-page mo-pnl" }, [el("div", { class: "mo-top" }, [el("h1", { class: "mo-title", text: "損益" })]), when, totalRow, note,
+      months.node, cal, calNote, years.node, bars, barNote, el("h2", { class: "mo-h2", text: "最近平倉" }), recent,
+      el("div", { class: "mo-links" }, [["已實現明細", "#/realized"], ["損益走勢", "#/chart"], ["投資績效", "#/performance"], ["交易統計", "#/stats"]].map(([text, href]) =>
+        el("a", { class: "mo-more-row", href }, [el("strong", { text }), el("span"), motionIcon("M9 5l7 7-7 7", 18, 2.6)])))]);
+
+    function paint() {
+      const lots = ctx.allRealized().filter((l) => l.sellDate && +l.sellDate > 0);
+      const thisYear = new Date().getFullYear();
+      const yearList = [...new Set([thisYear, ...lots.map((l) => l.sellDate.getFullYear())])].sort((a, b) => b - a);
+      if (!yearList.includes(ui.year)) ui.year = thisYear;
+      const year = ui.year, r = realizedByMonth(lots, year, data.toTwd);
+      setText(when, `${year} 年已實現`);
+      total.set(signed(r.total));
+      totalRow.dataset.tone = tone(Math.round(r.total));
+      setText(note, [`${r.count} 筆平倉，已扣手續費和稅`, lots.some((l) => l.source === "sinopac") ? "台股含配息" : null, lots.some((l) => l.currency === "USD") ? (r.skipped ? `${r.skipped} 筆美股沒有匯率，沒算進去` : "美股用現在的匯率換算") : null].filter(Boolean).join("；"));
+
+      const list = monthsWithDays(data.all);
+      if (!list.includes(ui.month)) ui.month = list[0];
+      const at = list.indexOf(ui.month), [y, m] = ui.month.split("-").map(Number), { columns, cells } = monthCells(data.all, y, m);
+      const turn = (i) => (list[i] ? () => { ui.month = list[i]; paint(); } : null);
+      months.set(`${y === thisYear ? "" : y + " 年 "}${m} 月每天漲跌`, turn(at + 1), turn(at - 1));
+      const key = JSON.stringify([ui.month, cells.map((c) => c.day?.changeTwd ?? null)]);
+      if (key !== calKey) {
+        calKey = key;
+        cal.style.setProperty("--n", String(columns));
+        cal.replaceChildren(...["一", "二", "三", "四", "五", "六", "日"].slice(0, columns).map((t) => el("span", { class: "mo-cal-head", "aria-hidden": "true", text: t })), ...cells.map((c, i) => {
+          const v = c.day?.changeTwd ?? null, has = v !== null;
+          const cell = el("button", { type: "button", class: "mo-cell", style: `grid-column:${c.col};--i:${i}`, "data-tone": has ? shade(c.day.changePct) : "none",
+            "aria-label": `${m} 月 ${c.n} 日，${has ? `${v > 0 ? "漲" : v < 0 ? "跌" : "持平"} ${num(v)} 元，回去看這天` : "沒有紀錄"}` }, [el("span", { text: String(c.n) }), el("strong", { text: has ? thousands(v) : "" })]);
+          cell.disabled = !has;
+          cell.onclick = () => { ui.from = ui.jump = c.date; location.hash = "#/"; };
+          return cell;
+        }));
+      }
+      const shownDays = cells.some((c) => c.day?.changeTwd != null);
+      setText(calNote, shownDays ? "千元，和前一份紀錄比；點一天回去看" : "這個月還沒有可以比的紀錄，每天收盤後會存一筆。");
+
+      const yi = yearList.indexOf(year), go = (i) => (yearList[i] ? () => { ui.year = yearList[i]; paint(); } : null);
+      years.set(`${year} 每月已實現`, go(yi + 1), go(yi - 1));
+      const nextBars = JSON.stringify([year, r.months.map(Math.round)]);
+      if (nextBars !== barKey) {
+        barKey = nextBars;
+        const hi = Math.max(0, ...r.months), lo = Math.min(0, ...r.months), span = hi - lo || 1, H = 120;
+        bars.replaceChildren(...r.months.map((v, i) => {
+          const h = v ? Math.max(3, (Math.abs(v) / span) * H) : 2, zero = (hi / span) * H;
+          return el("span", {}, [el("span", { class: "mo-bar-box" }, [el("i", { "data-tone": tone(Math.round(v)), style: `top:${(v >= 0 ? zero - h : zero).toFixed(1)}px;height:${h.toFixed(1)}px;transform-origin:50% ${v >= 0 ? "100%" : "0%"};--i:${i}` })]), String(i + 1)]);
+        }));
+        bars.setAttribute("aria-label", r.months.map((v, i) => `${i + 1} 月 ${signed(v)}`).join("，"));
+        const best = r.months.indexOf(Math.max(...r.months)), worst = r.months.indexOf(Math.min(...r.months));
+        setText(barNote, r.count ? [r.months[best] > 0 ? `最好 ${best + 1} 月 ${signed(r.months[best])}` : null, r.months[worst] < 0 ? `最差 ${worst + 1} 月 ${signed(r.months[worst])}` : null].filter(Boolean).join("，") : "這一年還沒有平倉。");
+      }
+      recent.replaceChildren(...(lots.length ? lots.slice(0, 5).map((l) => el("p", { class: "mo-row" }, [el("span", { class: "mo-row-a", text: ctx.fmtDate(l.sellDate).slice(2).replaceAll("-", "/") }), el("strong", { text: naming(l.symbol, l.market).main }), el("strong", { class: "mo-" + tone(l.pnl), text: (l.pnl > 0 ? "+" : "") + fmtMoney(l.pnl, l.currency) })])) : [el("p", { class: "mo-hint", text: "還沒有平倉紀錄。" })]));
+    }
+    return { name: "pnl", node, update(model) { data = model; paint(); }, leave() {} };
+  }
+
+  /* ---------- 新增交易 ---------- */
+
+  let sheet = null;
+  function closeSheet() {
+    if (!sheet) return;
+    const s = sheet; sheet = null;
+    nav.plus.classList.remove("is-open"); nav.plus.setAttribute("aria-label", "新增交易"); nav.plus.removeAttribute("aria-expanded");
+    document.getElementById("view").inert = false;
+    document.removeEventListener("keydown", s.onKey);
+    s.node.inert = true;
+    s.node.classList.add("is-closing");
+    setTimeout(() => s.node.remove(), still() ? 0 : 320);
+  }
+  function openSheet() {
+    const held = new Map(buildModel().now.map((g) => [g.key, g]));
+    const from = detail ? held.get(detail.key) : null;
+    const t = { side: "buy", market: from?.market || "TW", touched: !!from };
+    const symbol = el("input", { id: "moSymbol", type: "text", placeholder: "2330 或 AAPL", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", value: from?.symbol || "" });
+    const about = el("p", { class: "mo-dim mo-about" });
+    const price = el("input", { id: "moTradePrice", type: "number", step: "any", min: "0", inputmode: "decimal", placeholder: "成交價" });
+    const qty = el("input", { id: "moQty", type: "number", step: "any", min: "0", inputmode: "decimal", placeholder: "0" });
+    const date = el("input", { id: "moDate", type: "date", value: ctx.fmtDate(new Date()) });
+    const fee = el("input", { id: "moFee", type: "number", step: "0.01", inputmode: "decimal", placeholder: "0" });
+    const tax = el("input", { id: "moTax", type: "number", step: "0.01", inputmode: "decimal", placeholder: "0" });
+    const memo = el("textarea", { id: "moMemo", rows: "2", placeholder: "進出場理由、心得" });
+    const sum = motionRoller("mo-sum-num");
+    const sumLabel = el("p", { class: "mo-label" });
+    const message = el("p", { class: "form-error", role: "alert" });
+    const saveText = el("span");
+    const save = el("button", { type: "submit", class: "mo-save" }, [motionIcon("M5 12.5l5 5L19.5 7", 26, 3), saveText]);
+    const keyNow = () => (symbol.value.trim() ? ctx.holdingKey(t.market, symbol.value.trim().toUpperCase()) : "");
+    let autoPrice = "";
+    const market = motionSegment("市場", [["TW", "台股"], ["US", "美股"]], () => t.market, (v) => { t.market = v; t.touched = true; lookup(); });
+    const side = motionSegment("買進或賣出", [["buy", "買進"], ["sell", "賣出"]], () => t.side, (v) => { t.side = v; refresh(); });
+    side.classList.add("mo-seg-wide");
+    const chips = el("div", { class: "mo-chips" }, [...held.values()].sort((a, b) => (b.valueTwd || 0) - (a.valueTwd || 0)).slice(0, 8).map((g) =>
+      el("button", { type: "button", text: naming(g.symbol, g.market).main, onclick: () => { symbol.value = g.symbol; t.touched = false; lookup(); } })));
+
+    // 換股票時帶入現價；使用者自己打過的價格不覆蓋
+    function lookup() {
+      const guess = ctx.guessMarket(symbol.value);
+      if (guess && !t.touched) t.market = guess;
+      market.sync();
+      const s = symbol.value.trim().toUpperCase(), g = held.get(keyNow());
+      const last = g?.price ?? ctx.quoteFor(t.market, s)?.price;
+      if (price.value === autoPrice) { autoPrice = last > 0 ? String(Math.round(last * 100) / 100) : ""; price.value = autoPrice; }
+      const name = s ? symbolName(s, t.market) : "";
+      setText(about, !s ? "" : [name, g ? `目前持有 ${g.shares === null ? "—" : fmtShares(g.shares)} 股` : "目前沒有持有"].filter(Boolean).join("，"));
+      refresh();
+    }
+    function refresh() {
+      const amount = Number(qty.value) * Number(price.value);
+      setText(sumLabel, (t.market === "US" ? "小計（美元）" : "小計") + "，未含手續費和稅");
+      sum.set(amount > 0 ? amount.toLocaleString("zh-TW", t.market === "US" ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 0 }) : "0");
+      if (!save.classList.contains("is-done")) setText(saveText, t.side === "buy" ? "記下這筆買進" : "記下這筆賣出");
+    }
+    symbol.addEventListener("input", lookup);
+    price.addEventListener("input", refresh);
+    const field = (label, input, cls = "") => el("div", { class: "mo-field " + cls }, [el("label", { class: "mo-label", for: input.id, text: label }), input]);
+    const form = el("form", { novalidate: "", onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (save.disabled) return;
+      message.textContent = ""; save.disabled = true;
+      let result;
+      try {
+        result = await ctx.saveManualTrade({ symbol: symbol.value, market: t.market, side: t.side, quantity: qty.value, price: price.value, fee: fee.value, tax: tax.value, note: memo.value, date: date.value });
+      } catch (err) { result = { error: "沒有存成功：" + (err.message || err) }; }
+      if (!result.ok) { save.disabled = false; message.textContent = result.error || ""; if (result.error) message.scrollIntoView({ block: "nearest" }); return; }
+      save.classList.add("is-done"); setText(saveText, "記下了");
+      setTimeout(() => { closeSheet(); location.hash = "#/"; }, still() ? 500 : 900);
+    } }, [side,
+      el("div", { class: "mo-field" }, [el("div", { class: "mo-field-head" }, [el("label", { class: "mo-label", for: "moSymbol", text: "股票代號" }), market]), symbol, about, chips]),
+      field("成交價", price), el("div", { class: "mo-field mo-qty" }, [el("label", { class: "mo-label", for: "moQty", text: "股數" }), ctx.stepper(qty, { onChange: refresh })]),
+      sumLabel, el("p", { class: "mo-sheet-sum" }, [sum]), message, save,
+      el("details", { class: "mo-details" }, [el("summary", { text: "日期、費用、備註" }), field("成交日期", date), el("div", { class: "mo-two" }, [field("手續費", fee), field("交易稅", tax)]), field("備註（選填）", memo)])]);
+    [...form.children].forEach((n, i) => n.style.setProperty("--i", String(i)));
+    const node = el("section", { class: "mo-sheet", role: "dialog", "aria-modal": "false", "aria-label": "新增交易" }, [el("div", { class: "mo-page" }, [el("h1", { text: "新增交易" }), form])]);
+    const at = nav.plus.getBoundingClientRect();
+    node.style.setProperty("--cx", `${at.left + at.width / 2}px`); node.style.setProperty("--cy", `${at.top + at.height / 2}px`);
+    const onKey = (ev) => { if (ev.key === "Escape") { closeSheet(); nav.plus.focus(); } };
+    document.addEventListener("keydown", onKey);
+    document.getElementById("view").inert = true;
+    document.body.appendChild(node);
+    nav.plus.classList.add("is-open"); nav.plus.setAttribute("aria-label", "關閉新增交易"); nav.plus.setAttribute("aria-expanded", "true");
+    sheet = { node, onKey };
+    lookup();
+  }
+
   /* ---------- 更多 ---------- */
 
   function mountMore() {
@@ -555,12 +727,34 @@ export function createMotion(ctx) {
       el("h2", { text: title }),
       ...items.map((it) => {
         const value = el("span", { class: "mo-dim" });
+        if (it.preview) return accordion(it, value);
         const row = el(it.href ? "a" : "button", { class: "mo-more-row", ...(it.href ? { href: it.href } : { type: "button", onclick: () => { it.run(); refresh(); } }) },
           [el("strong", { text: it.title }), value]);
         if (it.href) row.appendChild(chevron());
         row.refresh = () => setText(value, it.value?.() || "");
         return row;
       })])));
+    function accordion(it, value) {
+      const inner = el("div", { class: "mo-acc-in" });
+      const panel = el("div", { class: "mo-acc" }, [el("div", {}, [inner])]);
+      let shown = "";
+      const row = el("button", { type: "button", class: "mo-more-row", onclick: () => { ui.acc = ui.acc === it.title ? null : it.title; refresh(); } }, [el("strong", { text: it.title }), value, chevron()]);
+      row.refresh = () => {
+        const open = ui.acc === it.title;
+        setText(value, it.value?.() || "");
+        row.setAttribute("aria-expanded", String(open));
+        panel.classList.toggle("is-open", open); panel.inert = !open;
+        if (!open) { shown = ""; return; }
+        const items = it.preview(), key = JSON.stringify(items);
+        if (key === shown) return;
+        inner.classList.toggle("mo-fresh", shown === ""); shown = key;
+        const top = Math.max(...items.map((x) => Math.abs(x.n ?? 0)), 1e-9);
+        inner.replaceChildren(...items.map((x, i) => el("div", { class: "mo-acc-item", style: `--i:${i}` }, [el("p", {}, [el("span", { text: x.a }), el("strong", { class: x.tone ? "mo-" + x.tone : "", text: x.b })]),
+          x.n === undefined ? null : el("span", { class: "mo-track" }, [el("i", { style: `width:${Math.max(1, Math.abs(x.n) / top * 100).toFixed(1)}%` })])])),
+          el("a", { class: "mo-acc-link", href: it.href, text: it.more || "看完整內容" }));
+      };
+      return el("div", {}, [row, panel]);
+    }
     const refresh = () => groups.querySelectorAll(".mo-more-row").forEach((r) => r.refresh());
     return { name: "more", node, update() {
       const todos = ctx.todos();
@@ -579,18 +773,19 @@ export function createMotion(ctx) {
   /* ---------- 導覽 ---------- */
 
   // 個股明細蓋在原本那頁上，選單停在原本的位置
-  const TABS = [["journal", "日誌", "#/"], ["holdings", "持股", "#/positions"], ["pnl", "損益", "#/realized"], ["more", "更多", "#/more"]];
+  const TABS = [["journal", "日誌", "#/"], ["holdings", "持股", "#/positions"], ["pnl", "損益", "#/pnl"], ["more", "更多", "#/more"]];
   let nav = null;
   function ensureNav() {
     if (nav) return;
     const pill = el("i", { class: "mo-nav-pill", "aria-hidden": "true" });
     const links = TABS.map(([id, text, href]) => { const a = el("a", { href }, [motionIcon(NAV_ICONS[id]), text]); a.dataset.tab = id; return a; });
-    const plus = el("button", { type: "button", class: "mo-plus", "aria-label": "新增交易", onclick: () => ctx.openAdd() }, [motionIcon(NAV_ICONS.plus, 28, 2.4)]);
+    const plus = el("button", { type: "button", class: "mo-plus", "aria-label": "新增交易", onclick: () => (sheet ? closeSheet() : openSheet()) }, [motionIcon(NAV_ICONS.plus, 28, 2.4)]);
     const node = el("nav", { id: "moNav", "aria-label": "主選單" }, [pill, links[0], links[1], plus, links[2], links[3]]);
     document.getElementById("view").after(node);
-    nav = { node, pill, links };
+    nav = { node, pill, links, plus };
+    node.addEventListener("click", (ev) => { if (ev.target.closest("a")) closeSheet(); });
   }
-  const tabOf = (route) => (route === "/" ? "journal" : route.startsWith("/stock/") ? page?.name || "holdings" : route === "/positions" ? "holdings" : ["/realized", "/chart", "/pnl"].includes(route) ? "pnl" : "more");
+  const tabOf = (route) => (route === "/" ? "journal" : route.startsWith("/stock/") ? page?.name || "holdings" : route === "/positions" ? "holdings" : ["/realized", "/chart", "/pnl", "/performance", "/stats"].includes(route) ? "pnl" : "more");
   function syncNav(route) {
     ensureNav();
     const tab = tabOf(route), at = TABS.findIndex(([id]) => id === tab);
@@ -601,8 +796,8 @@ export function createMotion(ctx) {
 
   /* ---------- 進出畫面 ---------- */
 
-  const MOUNT = { "/": mountJournal, "/positions": mountHoldings, "/more": mountMore };
-  const NAMES = { "/": "journal", "/positions": "holdings", "/more": "more" };
+  const MOUNT = { "/": mountJournal, "/positions": mountHoldings, "/pnl": mountPnl, "/more": mountMore };
+  const NAMES = { "/": "journal", "/positions": "holdings", "/pnl": "pnl", "/more": "more" };
   const root = el("div", { class: "mo-root" });
 
   function closeDetail() {
@@ -650,9 +845,11 @@ export function createMotion(ctx) {
     // 還沒重畫的頁面沿用原本的內容，上面放一條返回列
     frame(route, title, view) {
       view.prepend(el("div", { class: "mo-subhead" }, [
-        el("a", { class: "mo-back", href: tabOf(route) === "pnl" ? "#/" : "#/more" }, [motionIcon("M15 5l-7 7 7 7", 20, 2.6), tabOf(route) === "pnl" ? "日誌" : "更多"]), el("h1", { text: title })]));
+        el("a", { class: "mo-back", href: tabOf(route) === "pnl" ? "#/pnl" : "#/more" }, [motionIcon("M15 5l-7 7 7 7", 20, 2.6), tabOf(route) === "pnl" ? "損益" : "更多"]), el("h1", { text: title })]));
       syncNav(route);
     },
+    // 換回舊版面或登出時，把蓋在上面的東西也收掉
+    closeAll() { closeSheet(); },
     leave() {
       if (!page && !detail) return;
       page?.leave(); page?.node.remove(); page = null;

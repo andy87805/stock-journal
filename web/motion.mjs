@@ -200,3 +200,43 @@ export function priceIndex(days, key) {
   }
   return out;
 }
+
+/* ---------- 損益 ---------- */
+
+// 月曆：星期一開頭。台灣週六早上的快照帶著美股週五的漲跌，有資料的週末才多畫一欄
+export function monthCells(days, year, month) {
+  const prefix = `${year}-${String(month).padStart(2, "0")}-`;
+  const byDate = new Map(days.filter((d) => d.date.startsWith(prefix)).map((d) => [Number(d.date.slice(8)), d]));
+  const weekday = (n) => (new Date(Date.UTC(year, month - 1, n)).getUTCDay() + 6) % 7 + 1; // 一=1 … 日=7
+  const columns = Math.max(5, ...[...byDate.keys()].map(weekday));
+  const cells = [];
+  for (let n = 1; n <= new Date(Date.UTC(year, month, 0)).getUTCDate(); n++) {
+    const col = weekday(n);
+    if (col <= columns) cells.push({ n, col, date: prefix + String(n).padStart(2, "0"), day: byDate.get(n) || null });
+  }
+  return { columns, cells };
+}
+
+// 有哪些月份可以看（新到舊），一定包含這個月
+export function monthsWithDays(days, now = new Date()) {
+  return [...new Set([taipeiDate(now).slice(0, 7), ...days.filter((d) => d.changeTwd !== null).map((d) => d.date.slice(0, 7))])].sort().reverse();
+}
+
+// 一年 12 個月的已實現（台幣）。換不成台幣的筆數另外回報，不當成零
+export function realizedByMonth(lots, year, toTwd) {
+  const months = Array(12).fill(0);
+  let skipped = 0, count = 0;
+  for (const l of lots) {
+    if (!l.sellDate || l.sellDate.getFullYear() !== year) continue;
+    const v = toTwd(l.pnl, l.currency);
+    if (!valid(v)) { skipped++; continue; }
+    months[l.sellDate.getMonth()] += v; count++;
+  }
+  return { months, total: months.reduce((a, v) => a + v, 0), skipped, count };
+}
+
+// 小格子放得下的千元寫法
+export const thousands = (v) => {
+  const k = Math.abs(v) / 1000, text = k >= 100 ? Math.round(k).toLocaleString("zh-TW") : k.toFixed(1);
+  return (text === "0.0" ? "" : v > 0 ? "+" : "−") + text;
+};
